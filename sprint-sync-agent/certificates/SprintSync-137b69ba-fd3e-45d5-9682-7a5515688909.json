@@ -1,0 +1,51 @@
+{
+  "certificate_id": "137b69ba-fd3e-45d5-9682-7a5515688909",
+  "operator_id": "TEST_68",
+  "hostname": "V2K",
+  "target": "C:\\Users\\viswa\\Downloads\\profile-userlocked-openvpn (1).ovpn",
+  "target_type": "file",
+  "file_count": 1,
+  "total_bytes": 7443,
+  "algorithm": "DoD-style 3-pass overwrite",
+  "started_at": "2026-12-08T07:20:46.895073Z",
+  "completed_at": "2026-12-08T07:20:46.934859Z",
+  "status": "SUCCESS",
+  "verification": "ALL_PASSES_VERIFIED",
+  "files": [
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\profile-userlocked-openvpn (1).ovpn",
+      "original_size": 7443,
+      "original_sha256": "bd0e44b9e502f62c495a496ab448892f554041a77376fb959c908cdfc354d58a",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 7443,
+          "verification": "passed",
+          "sha256_of_pass_data": "ec9b4ca3a143e432468c6feaeb532a93d267f1a7ce17c48b7693ae44eda9a663"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 7443,
+          "verification": "passed",
+          "sha256_of_pass_data": "58b29fa3f161d6d57e15f9462cd478e2b67abf73972c30f521fbcabab72cfdbc"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 7443,
+          "verification": "passed",
+          "sha256_of_pass_data": "019e8900f00c5e1952af3a828913397df16ffbf97948c3a3be4cac5466dcd015"
+        }
+      ],
+      "status": "verified"
+    }
+  ],
+  "tool": {
+    "name": "Sprint Sync Wipe Agent",
+    "version": "2.1.0"
+  },
+  "device_id": "TEST-mxc0klr5",
+  "certificate_hash": "df695cbd0c3923b8b1059ae78bffeda90a33726526bea4f059b3f112cebe0de5"
+}

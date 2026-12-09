@@ -1,0 +1,4 @@
+@echo off
+cd /d "%~dp0"
+where py >nul 2>nul && (py -3 sprint_sync_agent.py) || (python sprint_sync_agent.py)
+if errorlevel 1 (echo. & echo Could not start. Install Python 3.11+ from python.org ^(tick "Add python.exe to PATH"^). & pause)

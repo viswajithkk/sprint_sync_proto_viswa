@@ -1,0 +1,17 @@
+[Unit]
+Description=Sprint Sync API + web UI
+After=network.target hardhat.service
+Wants=hardhat.service
+
+[Service]
+User=__USER__
+WorkingDirectory=__APP_DIR__
+Environment=NODE_ENV=production
+ExecStart=__NODE__ __APP_DIR__/server/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

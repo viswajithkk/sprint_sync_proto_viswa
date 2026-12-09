@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprint Sync - Secure Wipe &amp; Blockchain Certification</title>
+<style>
+:root{--ink:#17202a;--muted:#687385;--line:#d9e0e8;--bg:#eef3f7;--nav:#14213d;--nav2:#1f365d;--accent:#0b7a75;--warn:#b15f12;--danger:#b42318;--ok:#157347}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,"Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)}
+button,input,select{font:inherit}button{border:0;cursor:pointer}.hidden{display:none!important}
+.login{min-height:100vh;display:grid;grid-template-columns:minmax(300px,420px) 1fr}
+.login-side{background:var(--nav);color:#fff;padding:40px;display:flex;flex-direction:column;justify-content:space-between}
+.login-side h2{font-size:24px;line-height:1.2;margin:18px 0 10px}.login-side p{color:#d7e2ef;line-height:1.6}
+.mark{width:42px;height:42px;border-radius:8px;background:linear-gradient(135deg,#39b3ad,#f1a33c);display:grid;place-items:center;font-weight:800;color:#0c1828}
+.login-main{padding:28px;display:grid;gap:18px;align-content:center;justify-items:center}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:20px;width:min(560px,100%);box-shadow:0 8px 22px rgba(15,23,42,.07)}
+.card h1,.card h2{margin:0 0 12px;font-size:18px}
+label{display:grid;gap:6px;font-size:13px;font-weight:650;color:#2c3746}
+input,select{width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:9px 10px;background:#fff}
+input:focus,select:focus{outline:2px solid #2563eb55;border-color:#2563eb}
+.stack{display:grid;gap:12px}.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:8px 13px;border-radius:7px;background:var(--accent);color:#fff;font-weight:700}
+.btn.sec{background:#e8eef5;color:var(--ink);border:1px solid #cad4df}.btn.warn{background:var(--warn)}.btn.danger{background:var(--danger)}.btn.sm{min-height:28px;padding:4px 9px;font-size:12px}.btn:disabled{opacity:.5;cursor:not-allowed}
+.app{min-height:100vh;display:grid;grid-template-columns:230px 1fr}
+.side{background:var(--nav);color:#fff;padding:16px 12px;display:flex;flex-direction:column;gap:16px}
+.brand{display:flex;gap:10px;align-items:center;font-weight:700;line-height:1.15}
+.nav{display:grid;gap:4px}.nav button{background:transparent;color:#dce7f5;text-align:left;padding:10px 12px;border-radius:7px}
+.nav button:hover,.nav button.on{background:var(--nav2);color:#fff}
+.me{margin-top:auto;background:rgba(255,255,255,.08);border-radius:8px;padding:10px;font-size:13px;color:#dce7f5}.me b{display:block;color:#fff}
+.top{background:#fff;border-bottom:1px solid var(--line);padding:12px 22px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.top h1{margin:0;font-size:18px}.top small{color:var(--muted)}.main{padding:20px;display:grid;gap:16px;align-content:start}
+.grid{display:grid;gap:16px}.c2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}.c4{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+.panel{background:#fff;border:1px solid var(--line);border-radius:8px;padding:16px;min-width:0}
+.panel h2{margin:0 0 12px;font-size:16px}.metric span{font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase}.metric strong{display:block;font-size:28px;margin-top:6px}
+.tw{overflow:auto;border:1px solid var(--line);border-radius:8px}table{width:100%;border-collapse:collapse;min-width:640px;background:#fff}
+th,td{padding:9px 11px;border-bottom:1px solid #e5ebf1;text-align:left;font-size:13px;vertical-align:middle}th{background:#f4f7fa;color:#455366;font-size:12px;text-transform:uppercase}tr:last-child td{border:0}
+.tag{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700;background:#fff1cf;color:#7c4a03}
+.tag.ok{background:#d1e7dd;color:#0f5132}.tag.bad{background:#f8d7da;color:#842029}.tag.info{background:#d9f2f8;color:#164e63}
+.hash{font-family:Consolas,Menlo,monospace;font-size:12px;word-break:break-all;color:#334155}.muted{color:var(--muted)}
+.empty{padding:16px;border:1px dashed #cbd5e1;border-radius:8px;text-align:center;color:var(--muted)}
+.bar{height:12px;border-radius:999px;background:#e6edf4;overflow:hidden;border:1px solid #d7e0ea}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),#f0a23b);transition:width .3s}
+.browse a{display:flex;justify-content:space-between;gap:8px;padding:7px 10px;border-bottom:1px solid #eef2f6;cursor:pointer;font-size:13px}.browse a:hover{background:#f4f8fb}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}.kv div{border:1px solid #e2e8f0;border-radius:7px;padding:8px;background:#fbfdff;min-width:0}.kv span{display:block;font-size:12px;color:var(--muted)}.kv b{font-size:13px;word-break:break-word}
+.layer{position:fixed;inset:0;background:rgba(15,23,42,.5);display:grid;place-items:center;padding:16px;z-index:30}
+.modal{background:#fff;border-radius:8px;width:min(820px,100%);max-height:92vh;overflow:auto}.mh{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);background:#f7fafc}.mb{padding:16px}
+.cert{border:2px solid #21324a;padding:24px}.cert h2{text-align:center;text-transform:uppercase;font-size:22px;margin:0 0 4px}.cert .sub{text-align:center;color:#566276;margin-bottom:18px}
+.toast{position:fixed;right:16px;bottom:16px;background:#102a43;color:#fff;padding:11px 14px;border-radius:7px;z-index:50;max-width:380px}.toast.err{background:var(--danger)}
+.pre{background:#f7fafc;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;max-height:180px;overflow:auto}
+@media(max-width:860px){.login,.app{grid-template-columns:1fr}.nav{grid-template-columns:repeat(2,1fr)}}
+@media print{body *{visibility:hidden}#printArea,#printArea *{visibility:visible}#printArea{position:absolute;left:0;top:0;width:100%}}
+</style>
+</head>
+<body>
+<section id="loginScreen" class="login">
+  <aside class="login-side">
+    <div><div class="mark">SS</div><h2>Sprint Sync<br>Secure Wipe &amp; Blockchain Certification</h2>
+      <p>Verified file and folder erasure with tamper-evident certificates anchored on a blockchain registry.</p></div>
+    <small id="orgName" class="muted"></small>
+  </aside>
+  <main class="login-main">
+    <div class="card"><h1>Sign in</h1>
+      <form id="loginForm" class="stack" data-form="login">
+        <label>Username<input name="username" autocomplete="username" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn" type="submit">Sign in</button></form></div>
+    <div class="card"><h2>Verify a certificate (no login needed)</h2><div id="publicVerify"></div></div>
+  </main>
+</section>
+<section id="appScreen" class="app hidden">
+  <aside class="side"><div class="brand"><div class="mark">SS</div><span>Sprint Sync<br>Secure Wipe</span></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="me"><b id="meName"></b><span id="meRole"></span><br><button class="btn sec sm" data-act="logout" style="margin-top:8px">Sign out</button> <button class="btn sec sm" data-act="chpw" style="margin-top:8px">Password</button></div></aside>
+  <div><header class="top"><div><h1 id="viewTitle"></h1><small id="orgLine"></small></div><span id="chainBadge"></span></header>
+    <main class="main" id="content"></main></div>
+</section>
+<div id="layer" class="layer hidden"></div><div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body></html>

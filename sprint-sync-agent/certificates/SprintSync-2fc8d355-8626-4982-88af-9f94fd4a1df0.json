@@ -1,0 +1,486 @@
+{
+  "certificate_id": "2fc8d355-8626-4982-88af-9f94fd4a1df0",
+  "operator_id": "TEST_67",
+  "hostname": "V2K",
+  "target": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1",
+  "target_type": "directory",
+  "file_count": 16,
+  "total_bytes": 87412,
+  "algorithm": "DoD-style 3-pass overwrite",
+  "started_at": "2026-12-07T05:39:22.535029Z",
+  "completed_at": "2026-12-07T05:39:22.906461Z",
+  "status": "SUCCESS",
+  "verification": "ALL_PASSES_VERIFIED",
+  "files": [
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\README.md",
+      "original_size": 1918,
+      "original_sha256": "3264e52a0e20454d4aa60b10e92e73f23b62ecd56a6ceeaf7e6c7445a37f210f",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 1918,
+          "verification": "passed",
+          "sha256_of_pass_data": "4ef68f645caede6b04df2e38351d9f517e642c3fc16f514d109c996810a12a1c"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 1918,
+          "verification": "passed",
+          "sha256_of_pass_data": "df340df0b4db5d2d4b1e5c5bae77b6bc79d1deefd5b0558560ae129b015a76dd"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 1918,
+          "verification": "passed",
+          "sha256_of_pass_data": "33d614bbd753c155f98803eccfca759401cfb818de4f562ed2ae614a6ac53e0b"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\certificate_client.py",
+      "original_size": 1139,
+      "original_sha256": "b1bd892ba9992277a9f308aa0f7903d2df0ef891937d843785e57502e37a06b5",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 1139,
+          "verification": "passed",
+          "sha256_of_pass_data": "0a8c625d076d2902319b85f51eb6218c245f9a84f183a090d3484c913f59b28d"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 1139,
+          "verification": "passed",
+          "sha256_of_pass_data": "14a4e18591dcc2200e9e82d96c32f22a08072aacb5e80976862f48e48c95b33a"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 1139,
+          "verification": "passed",
+          "sha256_of_pass_data": "94adc8427d78ec5807ba2103dc92c15ca240770b00999921f1e715147a48b78e"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\certificate_schema.json",
+      "original_size": 412,
+      "original_sha256": "bb13102a92f58c6922cc38843ffa991421f9c7508c8cb4f0990d3fc67aebc62e",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 412,
+          "verification": "passed",
+          "sha256_of_pass_data": "9ebc694d4895efc802ea27714a71986f293edf4b63e9918c27d65871b06f43a9"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 412,
+          "verification": "passed",
+          "sha256_of_pass_data": "44b03ad76bc1e6498336c7726478ac787c4b03f1e01ed6d4302136f5a2e11689"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 412,
+          "verification": "passed",
+          "sha256_of_pass_data": "81b9da024d74285ca83e454620449ffdec1aa087d689c595b2c19ed32b925084"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\requirements.txt",
+      "original_size": 74,
+      "original_sha256": "18865d8276fa263d1f354b55fc342d3223c8ac3688da30526f5d0a41b870abdf",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 74,
+          "verification": "passed",
+          "sha256_of_pass_data": "d0800cd15f8b849823220f7a12fbaa665fe426ed1ddb13b60ecb89a5d412c1de"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 74,
+          "verification": "passed",
+          "sha256_of_pass_data": "00fcb23f56953763ad4a4fd38f46a3c13ca7306869f81f9fb2d15a2ecc7e783a"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 74,
+          "verification": "passed",
+          "sha256_of_pass_data": "e65fe6d98729981a5e88720c247e735203e92881c40beecd740f14b8be9a72e5"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\sprint_sync_agent.py",
+      "original_size": 13939,
+      "original_sha256": "5dfcbf7e6939f6ff3f14197dea030d1097aaba81b870e2eae4e21040ca0ea33c",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 13939,
+          "verification": "passed",
+          "sha256_of_pass_data": "3ee03dbc168c80a99dc5f66ceeb4684308d4117c4c5777841eac51dc78bf4935"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 13939,
+          "verification": "passed",
+          "sha256_of_pass_data": "f86ece871141b2493c773e64a1fee6bc9a8dd3bae05e59f2fdcfd6eaf8209a8f"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 13939,
+          "verification": "passed",
+          "sha256_of_pass_data": "b7ed700818b9d0cf9a9378448ba4f07ed4785e44ce636983dd3644d5ed416280"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\sprint_sync_agent.py.before-integration",
+      "original_size": 12017,
+      "original_sha256": "66b7899a2e4271cba0a154730dc8adef6e3a0681d961832af733c11642485422",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 12017,
+          "verification": "passed",
+          "sha256_of_pass_data": "e17b197c54bd31eddf49f3f3573611ee6258cdfe90f3c7e6a7026d406dcdbed6"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 12017,
+          "verification": "passed",
+          "sha256_of_pass_data": "f3287fc64529760ca45998c1bcd370d7ef70470d4908f671a068ff07a21ed346"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 12017,
+          "verification": "passed",
+          "sha256_of_pass_data": "8f8c31ed03f190b3bcc6db994d2467df11a408739667816944cb201ef0a300c5"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\sprint_sync_agent.py.before-submit-button",
+      "original_size": 12027,
+      "original_sha256": "9cd5ef91f77b7e4307dc646519e043fe41ae5542f48fb6aa5c27066ec84b1efa",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 12027,
+          "verification": "passed",
+          "sha256_of_pass_data": "eaefd7304ecf10cde6a46620e8e71d0fcdefd9d9c0f42f3a50911d1a800f6919"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 12027,
+          "verification": "passed",
+          "sha256_of_pass_data": "e471111bd7bbf593915d7de0f832b866ebd88adb54ae0421ab33b40b7c57a4d4"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 12027,
+          "verification": "passed",
+          "sha256_of_pass_data": "e3b35c26c6984d64e64173c379e892c4d92ae089c8199bac2765cba728f72a4c"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\certificates\\SprintSync-077124cd-770f-4cc0-b7b6-33a9e2ab1ce4.json",
+      "original_size": 652,
+      "original_sha256": "e71c159327178c4bc5d697768cf7907e7c253fbb22d917b3c7e3c7a7e0fc1a1d",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 652,
+          "verification": "passed",
+          "sha256_of_pass_data": "ff851fd853ed0307abd0224fe62418ca7d8c3c19e5a70a67ccd5740717d24681"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 652,
+          "verification": "passed",
+          "sha256_of_pass_data": "a2fb8d10d72e80fa36694ac42d1cf8ceea63cb4170c0b25a24feba3d23ca01d3"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 652,
+          "verification": "passed",
+          "sha256_of_pass_data": "1b81d0cb2b9b53c8e65b2a5514b16ae57b937b96cccbd8ce73d025475d362225"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\certificates\\SprintSync-46040941-d97c-477f-8443-24a6c1735045.json",
+      "original_size": 643,
+      "original_sha256": "0c1c3575a3aaef11f65761057a1076bb2eb9fe5eb595f78e7a7be179d9dc097c",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 643,
+          "verification": "passed",
+          "sha256_of_pass_data": "107de77231d7e9e73318f3a56e06dd4ab22cc84aebcf90c70a9e5bc1bee14278"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 643,
+          "verification": "passed",
+          "sha256_of_pass_data": "a11523c636b029f7f26bbcc2502b8e7ba1ed1ae74da2f9bb551f8972774d910b"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 643,
+          "verification": "passed",
+          "sha256_of_pass_data": "5f1bf8db6b72709b1ff2fecf1fe3d599c7ea7b691932fcc0d322658a028fffe6"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\certificates\\SprintSync-8a6be728-da07-4109-8e6a-2966ce444ff2.json",
+      "original_size": 639,
+      "original_sha256": "83c24f660b3c4345cc0f2a98809053e4fa5a890eeace563ba675b7ec11f59de8",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 639,
+          "verification": "passed",
+          "sha256_of_pass_data": "8240c36132027260bd67c662d6ca03fcdd4445a669b34e2b4ad2521d6cebf6b8"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 639,
+          "verification": "passed",
+          "sha256_of_pass_data": "dd638972a8159c258153770393a3654301c6cf99843c35e16e38b2391dc3e580"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 639,
+          "verification": "passed",
+          "sha256_of_pass_data": "84f76400bf2ce0778dca128585b68a2a3c722e5a93dffbbdcb9a5c58e8628fca"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\__pycache__\\certificate_client.cpython-313.pyc",
+      "original_size": 2001,
+      "original_sha256": "1ae5941caa94add35d5ef8b12fbcba8a5f4488c8ad23d47bab2cecd1cf489782",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 2001,
+          "verification": "passed",
+          "sha256_of_pass_data": "d5310851fb26619765f71c4503f0153c7cab78b4c57e803e5dde44d3df25422a"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 2001,
+          "verification": "passed",
+          "sha256_of_pass_data": "8917d1acb445784cf14dc52cc10a8c51f542c724e63237bd670968b86d32d8f2"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 2001,
+          "verification": "passed",
+          "sha256_of_pass_data": "ae9ac55a863f418f145e37131226914c4432b7f74bc268342dad1a214cd868e5"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\agent\\__pycache__\\sprint_sync_agent.cpython-313.pyc",
+      "original_size": 21837,
+      "original_sha256": "8691e8e19f399bfb8c44d4e120677ec22b3ada1566b7a2f95dfb783d599b6cbe",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 21837,
+          "verification": "passed",
+          "sha256_of_pass_data": "e036bf4d7f9e61bfb3af7bf1741845852abda6410d38289ce94ae7ab11add352"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 21837,
+          "verification": "passed",
+          "sha256_of_pass_data": "5e18feae8581f1063c20651fe3bfce24bf9701caa675bf16319cd449641d68a9"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 21837,
+          "verification": "passed",
+          "sha256_of_pass_data": "1080616e8e33fff1497e5daa08369a6661fbf90463b8a9ea1b11c24b767eaacb"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\certificates\\SprintSync-6d88bae5-f0f1-44c1-a25a-e9d74dd7604f.json",
+      "original_size": 2729,
+      "original_sha256": "99f2b6f0c25f06efaa24c5ec7011a82adb5db2c4af600d7bf2222dfe543dfe9a",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 2729,
+          "verification": "passed",
+          "sha256_of_pass_data": "24ac115e08d1f48ab0606e95126cbde398b630f2bf0875e8826d91050f95846a"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 2729,
+          "verification": "passed",
+          "sha256_of_pass_data": "27c058f52be3bfad3bf7b8365d061f10fdc98e08a2f5504b06531711d7411353"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 2729,
+          "verification": "passed",
+          "sha256_of_pass_data": "9b0115a6bfc5a37fd109b5287895aaddc19bf6831c15b29e74f8daad1524014a"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\certificates\\SprintSync-edede6b8-8a4c-491c-8351-0eefe8c0cebe.json",
+      "original_size": 14200,
+      "original_sha256": "56f7d28d43c834fda57e9d7c11d641c3e7732bcf0f2ad2d468b87df29a0e7ac1",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 14200,
+          "verification": "passed",
+          "sha256_of_pass_data": "199d3fbb814b76d3fa51ef05f607a51ef6ce0b562fe5c76be2120e2fb9e2d664"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 14200,
+          "verification": "passed",
+          "sha256_of_pass_data": "dfaccbc76dee1a3069923a5c13fc825eba79227e61d5b520e0e4fb9de2600485"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 14200,
+          "verification": "passed",
+          "sha256_of_pass_data": "0177591d572186a71ec1e1f3e925ef5b83c73138b86ea55c9f2797cfac196113"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\server\\api.js",
+      "original_size": 2990,
+      "original_sha256": "edac9a4486bb0d129a7013fd494464d5f3715d1bef1852ea88bc36c19b85e1c2",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 2990,
+          "verification": "passed",
+          "sha256_of_pass_data": "d6595472a517fe4f0777602370f9810c34f895e29a515b730ac8962ab74f802a"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 2990,
+          "verification": "passed",
+          "sha256_of_pass_data": "f3b00493500227f9b643ad63a597ea55e82416b7478df3bd6a757ad7155378b0"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 2990,
+          "verification": "passed",
+          "sha256_of_pass_data": "f93b93d36e51d8b9c2a82fd98930cc7c9f47b308a6c733fe6f86fad41ed4c2c1"
+        }
+      ],
+      "status": "verified"
+    },
+    {
+      "path": "C:\\Users\\viswa\\Downloads\\sprint_sync_wiper_v1_1\\server\\package.json",
+      "original_size": 195,
+      "original_sha256": "1fbb828a00b41e9fa16d434ebdc137f2388efa07ab69657f7f0af08b96f480c1",
+      "passes": [
+        {
+          "pass": 1,
+          "pattern": "00",
+          "bytes_written": 195,
+          "verification": "passed",
+          "sha256_of_pass_data": "1f9e4f67a6eba5dc8385ec6e4de3f0240b0f96fe926f6a5b2089b1b262c858bd"
+        },
+        {
+          "pass": 2,
+          "pattern": "FF",
+          "bytes_written": 195,
+          "verification": "passed",
+          "sha256_of_pass_data": "ae0cd15cc2adafb789befe2a59b5c8125a92b001f349b754869fe26a753fe616"
+        },
+        {
+          "pass": 3,
+          "pattern": "RANDOM",
+          "bytes_written": 195,
+          "verification": "passed",
+          "sha256_of_pass_data": "e142ab18f30239b3262bcc30da750bc54feae80475e81696171e6acac459c53e"
+        }
+      ],
+      "status": "verified"
+    }
+  ],
+  "tool": {
+    "name": "Sprint Sync Wipe Agent",
+    "version": "2.0.0"
+  },
+  "device_id": "TEST-mxc0klr5",
+  "certificate_hash": "71273db0b86de93970ceafdb2fb0fac6913b76bc8ea426c0e81660e257703488"
+}

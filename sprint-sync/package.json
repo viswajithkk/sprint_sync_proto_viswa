@@ -1,0 +1,25 @@
+{
+  "name": "sprint-sync",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Secure file/folder wiping with blockchain-anchored erasure certificates (Sprint Sync IV)",
+  "main": "server/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/index.js",
+    "chain": "hardhat node --hostname 127.0.0.1",
+    "compile-contract": "node scripts/compile.js",
+    "test": "node scripts/selftest.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^11.7.0",
+    "ethers": "^6.13.4",
+    "express": "^4.21.2",
+    "hardhat": "^2.22.10",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "devDependencies": {
+    "solc": "0.8.20"
+  }
+}

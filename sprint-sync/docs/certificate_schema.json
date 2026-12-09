@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sprint Sync Wipe Certificate v1",
+  "description": "certificate_hash = SHA-256 of the canonical JSON (sorted keys, no whitespace, UTF-8) of this object WITHOUT the certificate_hash field.",
+  "type": "object",
+  "required": ["certificate_id","operator_id","hostname","target","target_type","file_count","total_bytes","algorithm","started_at","completed_at","status","verification","files","tool","certificate_hash"],
+  "properties": {
+    "certificate_id": {"type":"string"}, "device_id": {"type":"string"}, "device_serial": {"type":"string"}, "device_model": {"type":"string"},
+    "operator_id": {"type":"string"}, "hostname": {"type":"string"}, "target": {"type":"string"}, "target_type": {"enum":["file","directory"]},
+    "file_count": {"type":"integer"}, "total_bytes": {"type":"integer"},
+    "algorithm": {"enum":["DoD-style 3-pass overwrite","NIST SP 800-88 Clear (1-pass zero overwrite)","Random 3-pass overwrite"]},
+    "started_at": {"type":"string"}, "completed_at": {"type":"string"},
+    "status": {"const":"SUCCESS"}, "verification": {"const":"ALL_PASSES_VERIFIED"},
+    "files": {"type":"array","items":{"type":"object","required":["path","original_size","original_sha256","passes","status"],
+      "properties":{"path":{"type":"string"},"original_size":{"type":"integer"},"original_sha256":{"type":"string"},"status":{"const":"verified"},
+        "passes":{"type":"array","items":{"type":"object","required":["pass","pattern","bytes_written","verification","sha256_of_pass_data"],
+          "properties":{"pass":{"type":"integer"},"pattern":{"enum":["00","FF","RANDOM"]},"bytes_written":{"type":"integer"},"verification":{"const":"passed"},"sha256_of_pass_data":{"type":"string"}}}}}}},
+    "tool": {"type":"object"}, "certificate_hash": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+  }
+}
