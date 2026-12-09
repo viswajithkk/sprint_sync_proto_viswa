@@ -1,0 +1,65 @@
+// Certificate schema v1 (compatible with the Windows agent's JSON certificates) + canonical hashing + validation.
+const crypto = require("crypto");
+const METHODS = {
+  DOD_3PASS: { algorithm: "DoD-style 3-pass overwrite", patterns: ["00", "FF", "RANDOM"], label: "DoD-style 3-pass (00, FF, random)" },
+  NIST_CLEAR_1PASS: { algorithm: "NIST SP 800-88 Clear (1-pass zero overwrite)", patterns: ["00"], label: "NIST 800-88 Clear (1-pass zeros)" },
+  RANDOM_3PASS: { algorithm: "Random 3-pass overwrite", patterns: ["RANDOM", "RANDOM", "RANDOM"], label: "Random 3-pass" }
+};
+const byAlgorithm = a => Object.values(METHODS).find(m => m.algorithm === a);
+
+// Deterministic JSON: sorted keys, no whitespace (same bytes as Python json.dumps(sort_keys, separators=(",",":"), ensure_ascii=False)).
+function canonical(v) {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+  return "{" + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+}
+const sha256 = d => crypto.createHash("sha256").update(d).digest("hex");
+function hashOf(cert) { const { certificate_hash, ...rest } = cert; return sha256(Buffer.from(canonical(rest), "utf8")); }
+function patternHash(byte, size) {
+  const h = crypto.createHash("sha256"), chunk = Buffer.alloc(Math.min(size, 1 << 20), byte);
+  for (let left = size; left > 0;) { const n = Math.min(left, chunk.length); h.update(n === chunk.length ? chunk : chunk.subarray(0, n)); left -= n; }
+  return h.digest("hex");
+}
+const HEX64 = /^[0-9a-f]{64}$/;
+const REQUIRED = ["certificate_id", "operator_id", "hostname", "target", "target_type", "file_count", "total_bytes", "algorithm", "started_at", "completed_at", "status", "verification", "files", "tool", "certificate_hash"];
+
+function validate(c) {
+  const errors = []; let hashOk = false;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return { ok: false, hashOk, errors: ["Certificate must be a JSON object"] };
+  for (const k of REQUIRED) if (c[k] === undefined || c[k] === null || c[k] === "") errors.push(`Missing field: ${k}`);
+  if (errors.length) return { ok: false, hashOk, errors };
+  if (typeof c.certificate_hash !== "string" || !HEX64.test(c.certificate_hash)) errors.push("certificate_hash must be 64 hex chars");
+  else if (hashOf(c) !== c.certificate_hash) errors.push("Certificate content does not match its certificate_hash (modified?)");
+  else hashOk = true;
+  if (c.status !== "SUCCESS") errors.push("status must be SUCCESS");
+  if (c.verification !== "ALL_PASSES_VERIFIED") errors.push("verification must be ALL_PASSES_VERIFIED");
+  const m = byAlgorithm(c.algorithm);
+  if (!m) errors.push(`Unknown algorithm: ${c.algorithm}`);
+  if (!Array.isArray(c.files)) errors.push("files must be an array");
+  else {
+    if (c.file_count !== c.files.length) errors.push("file_count does not match files length");
+    let sum = 0;
+    c.files.slice(0, 20000).forEach((f, i) => {
+      const t = `files[${i}]`;
+      if (!f || typeof f.path !== "string" || !Number.isInteger(f.original_size) || f.original_size < 0) return errors.push(`${t}: bad path/size`);
+      sum += f.original_size;
+      if (f.status !== "verified") errors.push(`${t}: status not verified`);
+      if (!HEX64.test(f.original_sha256 || "")) errors.push(`${t}: bad original_sha256`);
+      if (!Array.isArray(f.passes)) return errors.push(`${t}: passes missing`);
+      if (f.original_size === 0) { if (f.passes.length) errors.push(`${t}: empty file must have no passes`); return; }
+      if (m && f.passes.length !== m.patterns.length) return errors.push(`${t}: expected ${m.patterns.length} passes`);
+      f.passes.forEach((p, j) => {
+        if (p.pass !== j + 1) errors.push(`${t}: pass order wrong`);
+        if (m && p.pattern !== m.patterns[j]) errors.push(`${t}: pass ${j + 1} pattern should be ${m.patterns[j]}`);
+        if (p.bytes_written !== f.original_size) errors.push(`${t}: pass ${j + 1} bytes_written mismatch`);
+        if (p.verification !== "passed") errors.push(`${t}: pass ${j + 1} not verified`);
+        if (!HEX64.test(p.sha256_of_pass_data || "")) errors.push(`${t}: pass ${j + 1} bad digest`);
+        else if ((p.pattern === "00" || p.pattern === "FF") && f.original_size <= 256 * 1048576 &&
+                 p.sha256_of_pass_data !== patternHash(p.pattern === "00" ? 0 : 255, f.original_size)) errors.push(`${t}: pass ${j + 1} digest does not match ${p.pattern} pattern`);
+      });
+    });
+    if (c.total_bytes !== sum) errors.push("total_bytes does not match sum of files");
+  }
+  return { ok: errors.length === 0, hashOk, errors: errors.slice(0, 25) };
+}
+module.exports = { METHODS, byAlgorithm, canonical, hashOf, validate };

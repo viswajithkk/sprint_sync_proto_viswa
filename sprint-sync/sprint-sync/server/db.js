@@ -1,0 +1,38 @@
+const fs = require("fs"), path = require("path"), Database = require("better-sqlite3");
+const cfg = require("./config"), { sha256, now } = require("./util");
+fs.mkdirSync(cfg.dataDir, { recursive: true });
+const db = new Database(path.join(cfg.dataDir, "sprintsync.db"));
+db.pragma("journal_mode = WAL");
+db.exec(`
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, serial TEXT NOT NULL, model TEXT NOT NULL, storage TEXT, department TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, target TEXT NOT NULL, method TEXT NOT NULL, status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, message TEXT, error TEXT, certificate_id TEXT, operator_id TEXT NOT NULL, operator_name TEXT NOT NULL, file_count INTEGER, total_bytes INTEGER, created_at TEXT NOT NULL, ended_at TEXT);
+CREATE TABLE IF NOT EXISTS certificates(id TEXT PRIMARY KEY, device_id TEXT NOT NULL, hash TEXT UNIQUE NOT NULL, algorithm TEXT, operator_id TEXT, source TEXT NOT NULL, json TEXT NOT NULL, anchor_status TEXT NOT NULL, tx_hash TEXT, block_number INTEGER, contract_address TEXT, issued_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, user TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+`);
+const ZERO = "0".repeat(64);
+const auditRow = (prev, time, user, role, action, detail) => sha256(`${prev}|${time}|${user}|${role}|${action}|${detail}`);
+
+// Hash-chained, append-only audit log. Each row commits to the previous row's hash.
+const insAudit = db.transaction((user, action, detail) => {
+  const last = db.prepare("SELECT hash FROM audit ORDER BY seq DESC LIMIT 1").get();
+  const prev = last ? last.hash : ZERO, time = now();
+  const u = user && user.username ? user.username : "system", r = user && user.role ? user.role : "System";
+  const d = String(detail || "").slice(0, 2000);
+  db.prepare("INSERT INTO audit(time,user,role,action,detail,prev_hash,hash) VALUES(?,?,?,?,?,?,?)")
+    .run(time, u, r, action, d, prev, auditRow(prev, time, u, r, action, d));
+});
+function audit(user, action, detail) { try { insAudit(user, action, detail); } catch (e) { console.error("audit failed", e); } }
+function verifyAudit() {
+  let prev = ZERO, n = 0;
+  for (const a of db.prepare("SELECT * FROM audit ORDER BY seq").iterate()) {
+    if (a.prev_hash !== prev || a.hash !== auditRow(a.prev_hash, a.time, a.user, a.role, a.action, a.detail))
+      return { ok: false, brokenAt: a.seq, checked: n };
+    prev = a.hash; n++;
+  }
+  return { ok: true, checked: n };
+}
+const getMeta = k => { const r = db.prepare("SELECT v FROM meta WHERE k=?").get(k); return r ? r.v : null; };
+const setMeta = (k, v) => db.prepare("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v);
+module.exports = { db, audit, verifyAudit, getMeta, setMeta };
