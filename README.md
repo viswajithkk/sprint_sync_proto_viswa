@@ -1,0 +1,216 @@
+# Sprint Sync v2: Verified Data Erasure + Blockchain Certification
+
+Sprint Sync wipes files and folders on a computer, proves it with a certificate, and records that certificate's
+fingerprint on a blockchain registry so anyone can check it later and nobody can quietly change it.
+
+> **Status: prototype.** It runs end to end, but it is not yet hardened for production use.
+> Read [Limitations](#limitations-read-before-relying-on-this) first.
+
+## How it fits together
+
+```
+ Windows agent (Python/Tkinter)            Server (one Node.js process)                Chain
+ ------------------------------            ----------------------------                -----
+ wipe + read-back verify  --certificate-->  validate, hash, store (SQLite)  --anchor--> WipeRegistry
+ heartbeat every 10 s     <--commands-----  web UI + REST API + audit log   <--lookup-- (Hardhat node)
+```
+
+| Part | What it is |
+|---|---|
+| `server/`, `public/` | Express API and the web console (single process, serves both) |
+| `contract/` | `WipeRegistry.sol` and its compiled ABI/bytecode |
+| `sprint-sync-agent/` | Windows desktop agent (also runs on Linux/macOS), standard library only |
+| `deploy/` | `setup.sh`, systemd units, nginx config, one-click upload script |
+| `scripts/` | `selftest.js` (end-to-end test), `compile.js` (recompile the contract) |
+| `docs/` | Certificate JSON schema |
+
+The API is the only blockchain writer: no keys or tokens ever reach the browser.
+
+## Features
+
+**Web console**
+- Roles: **Admin**, **Technician**, **Auditor**, enforced on the API.
+- Overview, Devices, Connected, Certificates, Verify, Blockchain, Logs, Audit and Users tabs.
+- Device inventory with per-device certificate history.
+- Certificates: view, print or save as PDF, download JSON.
+- **Public verification** (no login): by certificate ID, hash, transaction hash or device ID, or by uploading a certificate file.
+  Results: `VALID`, `TAMPERED`, `NOT_ON_CHAIN`, `INVALID`, `CHAIN_UNAVAILABLE`, `NOT_FOUND`. Shareable link: `/#verify=<certificate-id>`.
+- Hash-chained, append-only **audit log** with a one-click chain integrity check.
+- Blockchain tab: one real node plus clearly labelled **simulated** nodes, contract details, latest blocks.
+
+**Windows agent (v2.2)**
+- Dry-run scan, typed confirmation phrase (`WIPE 12 FILES`) and a final dialog before anything is touched.
+- Overwrite with read-back verification. Files are deleted only after **every** file has been overwritten and verified.
+- Methods: DoD-style 3-pass (00, FF, random), NIST 800-88 Clear (1-pass zeros), Random 3-pass.
+- Refuses drive roots, Windows/Program Files/ProgramData, your whole profile folder, its own folder, and links/junctions.
+- Works offline: certificates are kept locally and submitted later.
+
+**Connected devices and remote wipe (Admin only)**
+- Enroll a computer with a one-time code (valid 30 minutes). The agent then sends a heartbeat every 10 seconds
+  (computer name, fixed drives, free space) and shows Online/Offline on the website. Admins can revoke it.
+- Remote wipe of **specific folders** or **all data drives** (every fixed drive except the Windows drive).
+- The Admin must type the device serial (or computer name if unlinked) and tick an acknowledgement.
+- Per-computer setting **Code on computer**:
+  - *Required (default):* the Admin gets a one-time 6-digit code and gives it to the person at the computer.
+    Nothing is erased until it is entered. Five wrong tries cancel the request, and the person can refuse.
+  - *Off:* the wipe starts within about 10 seconds of the request (audited).
+- Requests expire after 15 minutes, one active request per computer, cancellable before they start.
+- Each wiped item produces its own certificate (source `remote`), anchored on chain. Skipped items are listed with reasons.
+- The Windows system drive is never wiped.
+
+## Quick start
+
+### Run locally (development)
+
+Requires Node.js 20+ (Node 22 recommended for the Hardhat version in `package-lock.json`).
+
+```bash
+npm install
+cp .env.example .env          # then edit it (see Configuration)
+npm run chain                 # terminal 1: local Hardhat chain on 127.0.0.1:8545
+npm start                     # terminal 2: web UI + API on http://127.0.0.1:3000
+```
+
+On first start the contract is deployed automatically and three accounts are created (see below).
+
+### Install on an Ubuntu server
+
+```bash
+scp sprint-sync.zip ubuntu@<server-ip>:~
+ssh ubuntu@<server-ip>
+sudo apt-get install -y unzip && unzip sprint-sync.zip && cd sprint-sync
+bash deploy/setup.sh
+```
+
+`setup.sh` installs dependencies, creates `.env` with a random `JWT_SECRET`, installs and starts the `hardhat` and
+`sprint-sync-api` systemd services, points nginx (port 80) at the app and checks the blockchain connection.
+
+Update a running server from Windows: edit the `KEY` and `HOST` lines at the top of `deploy\deploy-to-server.bat`, then run it.
+
+### Windows agent
+
+```
+1. Install Python 3.11+ from python.org (tick "Add python.exe to PATH").
+2. Copy sprint-sync-agent\ to a folder that holds nothing you want to wipe.
+3. Double-click run_agent.bat.
+```
+
+See [`sprint-sync-agent/README.md`](sprint-sync-agent/README.md) for connecting, enrolling and remote wipe on the computer side.
+To appear under **Connected**: Admin → Connected → **Add agent** → copy the code → agent's *Server connection* tab → *Device enrollment*.
+
+## Default accounts
+
+Created only the first time the database is created. **Change them immediately** (Account → Change password), or set the
+`*_PASSWORD` variables in `.env` before first start.
+
+| Role | User | Password |
+|---|---|---|
+| Admin | `admin` | `Admin@12345` |
+| Technician | `tech` | `Tech@12345` |
+| Auditor | `auditor` | `Audit@12345` |
+
+| Capability | Admin | Technician | Auditor |
+|---|:-:|:-:|:-:|
+| View overview, certificates, blockchain, verify | yes | yes | yes |
+| Register devices, ingest certificates | yes | yes | no |
+| Delete devices, manage users, connected devices, remote wipe | yes | no | no |
+| View logs and audit log | yes | no | yes |
+
+## Configuration (`.env`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `3000` | API/web port |
+| `HOST` | `127.0.0.1` | Bind address. Keep it local and put nginx or a reverse proxy in front |
+| `RPC_URL` | `http://127.0.0.1:8545` | Blockchain node |
+| `CHAIN_ID` | `31337` | Chain ID |
+| `CHAIN_PRIVATE_KEY` | Hardhat test key #0 | Account that writes to the registry. **Public test key: local chain only** |
+| `ORG_NAME` | Sprint Sync IV - Sri Sairam Institute of Technology | Shown in the UI and on certificates |
+| `DATA_DIR` | `data` | SQLite database location (back it up) |
+| `JWT_SECRET` | auto-generated into the DB | Session signing secret |
+| `ADMIN_PASSWORD`, `TECH_PASSWORD`, `AUDITOR_PASSWORD` | see above | Initial passwords (first run only) |
+| `ENABLE_WEB_WIPE` | `false` | Re-enables the legacy server-side `wipe-zone/` wiping. Off by default: wiping is done by the agent |
+| `WIPE_ROOT` | `wipe-zone` | Sandbox folder for the legacy server-side wipe |
+
+## What is stored on the blockchain
+
+For each certificate the registry stores: the **SHA-256 certificate fingerprint**, **device ID**, **operator ID**,
+**wipe method** and **status**, plus the block timestamp. File names, file contents and paths are never published;
+they stay in the certificate JSON in the server database. Treat device and operator IDs as public if you point
+`RPC_URL` at a public network.
+
+## API summary
+
+All JSON. Send `Authorization: Bearer <token>` except on public routes.
+
+| Area | Routes | Access |
+|---|---|---|
+| Health, config | `GET /api/health`, `GET /api/config` | public |
+| Auth | `POST /api/auth/login` | public |
+| | `GET /api/auth/me`, `POST /api/auth/change-password` | any user |
+| Users | `GET/POST /api/users`, `PATCH /api/users/:id` | Admin |
+| Devices | `GET /api/devices[/:id]` | any user |
+| | `POST /api/devices` | Admin, Technician |
+| | `DELETE /api/devices/:id` | Admin |
+| Certificates | `GET /api/certificates[/:id]` | any user |
+| | `POST /api/certificates/ingest` | Admin, Technician |
+| Verification | `GET /api/verify/:ref`, `POST /api/verify` | **public** |
+| Stats, chain | `GET /api/stats`, `GET /api/blockchain` | any user |
+| Audit, logs | `GET /api/audit`, `/api/audit/verify`, `/api/logs` | Admin, Auditor |
+| Agents | `POST /api/agents/enroll-code`, `GET /api/agents`, `PATCH/DELETE /api/agents/:id` | Admin |
+| Remote wipe | `POST /api/agents/:id/commands`, `GET /api/commands`, `POST /api/commands/:id/cancel` | Admin |
+| Agent channel | `POST /api/agent/enroll` (code), `POST /api/agent/heartbeat`, `POST /api/agent/commands/:id/{accept,decline,progress,certificate,result}` | enrollment code / agent token |
+| Legacy web wipe | `/api/wipe/*` | disabled unless `ENABLE_WEB_WIPE=true` |
+
+The certificate format is described in [`docs/certificate_schema.json`](docs/certificate_schema.json):
+`certificate_hash` is the SHA-256 of the canonical JSON (sorted keys, no whitespace, UTF-8) of the certificate without that field.
+
+## Testing
+
+The end-to-end self-test exercises login, RBAC, wiping, anchoring, verification, tamper detection and certificate ingest.
+It uses the legacy server-side wipe, so start the server with it enabled:
+
+```bash
+ENABLE_WEB_WIPE=true npm start      # terminal 1 (with the chain running)
+npm test                            # terminal 2
+```
+
+The remote wipe and agent channel are not yet covered by automated tests.
+
+## Operations
+
+```bash
+sudo systemctl status hardhat sprint-sync-api
+journalctl -u sprint-sync-api -f
+curl localhost:3000/api/health
+```
+
+Data lives in `data/sprintsync.db` (SQLite, back it up). Configuration lives in `.env`.
+
+## Limitations (read before relying on this)
+
+- **Files and folders only.** Neither the agent nor the server raw-wipes disks. Whole-disk erasure needs MDM, boot media,
+  or a dedicated tool (ATA secure erase, `blkdiscard`, crypto-erase). The agent never touches the Windows drive.
+- **SSD/NVMe and cloud volumes:** overwriting files does not guarantee physical erasure (wear levelling, TRIM, snapshots).
+  Read-back verification goes through the OS cache. Do not claim formal DoD or NIST compliance without independent validation.
+- **The blockchain is a local Hardhat dev chain.** It forgets everything when restarted. The API detects this, redeploys the
+  contract and re-anchors every certificate from the database, but on-chain timestamps then restart, so it is not
+  independent tamper evidence. A production deployment needs a persistent permissioned network (for example Besu with PoA):
+  set `RPC_URL`, `CHAIN_ID` and `CHAIN_PRIVATE_KEY`.
+- The default chain key is Hardhat's publicly known test key. It is acceptable only because the chain listens on
+  `127.0.0.1`. Keep port 8545 closed in your firewall or security group.
+- **HTTP only by default.** Put a domain and HTTPS (certbot) in front before using real passwords or agent tokens over
+  the internet. Agent tokens and remote-wipe codes currently travel in plain HTTP otherwise.
+- The agent is a Python script. It needs Python 3.11+ on each computer.
+- "Code on computer: Off" lets an Admin start a destructive wipe with nobody approving on the machine. Use it knowingly.
+
+## Security notes for contributors and deployers
+
+- Never commit `.env`, `agent_state.json` (it holds the computer's secret token), `agent_config.json`, `data/` or
+  `certificates/`. They are in `.gitignore`.
+- If an agent token was ever committed or shared, revoke that agent in **Connected** and re-enroll it.
+- To report a vulnerability, contact the maintainers privately rather than opening a public issue.
+
+## Contributing and license
+
+Contribution guidelines and the license will be added before the first public release.
