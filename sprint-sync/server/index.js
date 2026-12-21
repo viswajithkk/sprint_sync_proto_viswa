@@ -8,7 +8,7 @@ auth.seedUsers();
 db.prepare("UPDATE jobs SET status='failed', error='Interrupted by server restart', ended_at=? WHERE status IN ('queued','running')").run(now());
 
 const app = express();
-app.set("trust proxy", "loopback");
+app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
 app.disable("x-powered-by");
 app.use((req, res, next) => {
   res.set({
@@ -478,6 +478,12 @@ app.get("/api/blockchain", A, wrap(async (req, res) => {
 
 // ================= static + errors =================
 app.use("/api", (req, res) => res.status(404).json({ error: "Unknown API endpoint" }));
+// Agent installers and files (public on purpose: they contain no secrets; the enrollment code is the secret).
+// .ps1/.sh/.py are sent as text/plain so that `irm ... | iex` receives text, not bytes.
+app.use("/agent", express.static(path.join(cfg.ROOT, "agent-dist"), {
+  index: false, maxAge: 0,
+  setHeaders: (res, p) => { if (/\.(ps1|sh|py|md|txt)$/i.test(p)) res.setHeader("Content-Type", "text/plain; charset=utf-8"); }
+}));
 app.use(express.static(path.join(cfg.ROOT, "public"), { index: "index.html", maxAge: 0 }));
 app.use((err, req, res, next) => {
   const status = err.status || 500;

@@ -186,7 +186,7 @@ const viewCert = guard(async id => {
   <div class="kv">${kv("Certificate", c.certificate_id)}${kv("Completed", fmt(c.completed_at))}${kv("Device", (c.device_id || "-") + (c.device_model ? " - " + c.device_model : ""))}${kv("Serial", c.device_serial || "-")}${kv("Operator", c.operator_id)}${kv("Host", c.hostname)}${kv("Method", c.algorithm)}${kv("Files wiped", c.file_count)}${kv("Total size", size(c.total_bytes))}${kv("Verification", c.verification)}${kv("Source", r.source)}${kv("Blockchain", r.anchor_status === "anchored" ? "Recorded" : "Pending")}</div>
   <p style="margin:26px 0 4px" class="mute">SHA-256 fingerprint</p><div class="mono">${esc(c.certificate_hash)}</div>
   <p style="margin:18px 0 4px" class="mute">Blockchain transaction${r.block_number != null ? " (block " + esc(r.block_number) + ")" : ""}</p><div class="mono">${esc(r.tx_hash || (r.anchor_status === "anchored" ? "previously recorded" : "pending"))}</div>
-  <p class="mute" style="font-size:12px;margin-top:22px">Verify at ${esc(location.origin)}/#verify=${esc(c.certificate_id)}. Only the fingerprint is stored on the blockchain.</p></div></div>`);
+  <p class="mute" style="font-size:12px;margin-top:22px">Verify at ${esc(location.origin)}/#verify=${esc(c.certificate_id)}. File names and contents are never stored on the blockchain.</p></div></div>`);
 });
 
 // ---------- events ----------
@@ -243,7 +243,13 @@ const FORMS = {
     $("#layer .modal").innerHTML = `<div class="mh"><h3>Request sent</h3><button class="btn sm" data-act="closem">Done</button></div>${r.code ? `<p style="margin:0 0 6px">Give this code to the person at <b>${esc(r.command.hostname)}</b>. The agent will ask for it before anything is erased.</p><div class="code">${esc(r.code)}</div><p class="mute" style="margin:0">Shown only once. The request expires at ${fmt(r.command.expires_at)}.</p>` : `<p style="margin:0">This computer runs remote wipes without a code, so it starts within about 10 seconds. Follow progress in the Remote wipe requests list.</p>`}`;
     refreshConnected(); },
   enrollcode: async f => { const r = await api("/agents/enroll-code", { method: "POST", body: { deviceId: new FormData(f).get("deviceId") || undefined } });
-    $("#layer .modal").innerHTML = `<div class="mh"><h3>Enrollment code</h3><button class="btn sm" data-act="closem">Done</button></div><div class="code">${esc(r.code)}</div><p class="mute" style="margin:0">In the agent: Server connection tab, Device enrollment, enter this code and click Enroll. Valid until ${fmt(r.expires)}${r.deviceId ? ". Linked to device " + esc(r.deviceId) : ""}.</p>`; refreshConnected(); },
+    $("#layer .modal").innerHTML = `<div class="mh"><h3>Enrollment code</h3><button class="btn sm" data-act="closem">Done</button></div><div class="code">${esc(r.code)}</div><p class="mute" style="margin:0">In the agent: Server connection tab, Device enrollment, enter this code and click Enroll. Valid until ${fmt(r.expires)}${r.deviceId ? ". Linked to device " + esc(r.deviceId) : ""}.</p>
+    <h3 style="margin:22px 0 8px;font-size:16px">Or install remotely (IT admins)</h3>
+    <p class="mute" style="margin:0 0 6px;font-size:13px">Windows, PowerShell as Administrator (click a line to select it):</p>
+    <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">$env:SS_SERVER='${esc(location.origin)}'; $env:SS_CODE='${esc(r.code)}'; iex (irm '${esc(location.origin)}/agent/install.ps1')</div>
+    <p class="mute" style="margin:0 0 6px;font-size:13px">Linux, as root:</p>
+    <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">curl -fsSL ${esc(location.origin)}/agent/install.sh | sudo SS_SERVER=${esc(location.origin)} SS_CODE=${esc(r.code)} bash</div>
+    <p class="mute" style="margin:0;font-size:13px">This installs a background service with no window. A service has no screen for a code prompt, so after the computer appears here set <b>Code on computer</b> to Off for it, or remote wipes will be declined.</p>`; refreshConnected(); },
   user: async f => { await api("/users", { method: "POST", body: Object.fromEntries(new FormData(f)) }); closeModal(); toast("User created"); show("users"); },
   verifyref: async f => { try { showVerify(f, await api("/verify/" + encodeURIComponent(new FormData(f).get("ref").trim()))); } catch (e) { if (e.data && e.data.status) showVerify(f, e.data); else throw e; } },
   verifyfile: async f => { const c = JSON.parse(await readFile(new FormData(f).get("file"))); showVerify(f, await api("/verify", { method: "POST", body: { certificate: c } })); }

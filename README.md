@@ -19,8 +19,9 @@ fingerprint on a blockchain registry so anyone can check it later and nobody can
 |---|---|
 | `server/`, `public/` | Express API and the web console (single process, serves both) |
 | `contract/` | `WipeRegistry.sol` and its compiled ABI/bytecode |
-| `sprint-sync-agent/` | Windows desktop agent (also runs on Linux/macOS), standard library only |
-| `deploy/` | `setup.sh`, systemd units, nginx config, one-click upload script |
+| `sprint-sync-agent/` | Desktop agent (`sprint_sync_agent.py`, GUI), service agent (`sprint_sync_headless.py`), install/uninstall scripts. Standard library only |
+| `deploy/` | `setup.sh`, systemd units, nginx configs, one-click upload script |
+| `Dockerfile`, `docker-compose.yml`, `docker.env.example` | Container build and the three-service stack (see [DOCKER.md](DOCKER.md)) |
 | `scripts/` | `selftest.js` (end-to-end test), `compile.js` (recompile the contract) |
 | `docs/` | Certificate JSON schema |
 
@@ -45,6 +46,13 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Refuses drive roots, Windows/Program Files/ProgramData, your whole profile folder, its own folder, and links/junctions.
 - Works offline: certificates are kept locally and submitted later.
 
+**Unattended service agent (Windows + Linux)**
+- `sprint_sync_headless.py` runs with no window: a systemd service on Linux, a SYSTEM scheduled task on Windows.
+- IT admins install it remotely with one command shown in **Connected → Add agent**
+  (the server hosts the installers at `/agent/install.ps1` and `/agent/install.sh`). Needs Python 3.8+ (the Windows installer adds it with winget if missing).
+- A service has no screen, so requests that need the on-computer code are declined. For unattended computers an Admin sets **Code on computer** to Off.
+- Linux supports remote wipe of specific folders; "All data drives" is Windows-only.
+
 **Connected devices and remote wipe (Admin only)**
 - Enroll a computer with a one-time code (valid 30 minutes). The agent then sends a heartbeat every 10 seconds
   (computer name, fixed drives, free space) and shows Online/Offline on the website. Admins can revoke it.
@@ -59,6 +67,17 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - The Windows system drive is never wiped.
 
 ## Quick start
+
+### Run with Docker (recommended)
+
+```bash
+cp docker.env.example .env      # set the passwords (and HTTP_PORT if 80 is busy)
+docker compose up -d --build
+```
+
+Open `http://localhost/` (or your `HTTP_PORT`). This starts the web UI + API, the local blockchain and an nginx front door;
+your data lives in a Docker volume and survives updates. Step-by-step instructions for a laptop, AWS and virtual machines,
+updating, backups and a test checklist are in **[DOCKER.md](DOCKER.md)**.
 
 ### Run locally (development)
 
@@ -87,7 +106,11 @@ bash deploy/setup.sh
 
 Update a running server from Windows: edit the `KEY` and `HOST` lines at the top of `deploy\deploy-to-server.bat`, then run it.
 
-### Windows agent
+### Computers to be wiped
+
+- **Remote, for IT teams (recommended):** Admin → Connected → **Add agent**, then run the command shown for Windows or Linux. See [DOCKER.md](DOCKER.md#3-virtual-machines-as-the-computers-to-be-wiped).
+  Without Docker, copy the files from `sprint-sync-agent/` into `sprint-sync/agent-dist/` so the server can serve them at `/agent/`.
+- **Desktop agent, technician at the keyboard (Windows):**
 
 ```
 1. Install Python 3.11+ from python.org (tick "Add python.exe to PATH").
@@ -160,6 +183,7 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 | Agents | `POST /api/agents/enroll-code`, `GET /api/agents`, `PATCH/DELETE /api/agents/:id` | Admin |
 | Remote wipe | `POST /api/agents/:id/commands`, `GET /api/commands`, `POST /api/commands/:id/cancel` | Admin |
 | Agent channel | `POST /api/agent/enroll` (code), `POST /api/agent/heartbeat`, `POST /api/agent/commands/:id/{accept,decline,progress,certificate,result}` | enrollment code / agent token |
+| Agent downloads | `GET /agent/*` (installers, agent scripts) | **public** |
 | Legacy web wipe | `/api/wipe/*` | disabled unless `ENABLE_WEB_WIPE=true` |
 
 The certificate format is described in [`docs/certificate_schema.json`](docs/certificate_schema.json):
@@ -201,7 +225,7 @@ Data lives in `data/sprintsync.db` (SQLite, back it up). Configuration lives in 
   `127.0.0.1`. Keep port 8545 closed in your firewall or security group.
 - **HTTP only by default.** Put a domain and HTTPS (certbot) in front before using real passwords or agent tokens over
   the internet. Agent tokens and remote-wipe codes currently travel in plain HTTP otherwise.
-- The agent is a Python script. It needs Python 3.11+ on each computer.
+- The agents are Python scripts and need Python on each computer (3.8+ for the service agent, 3.11+ for the desktop agent).
 - "Code on computer: Off" lets an Admin start a destructive wipe with nobody approving on the machine. Use it knowingly.
 
 ## Security notes for contributors and deployers

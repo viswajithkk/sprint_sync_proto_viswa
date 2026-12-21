@@ -1,0 +1,64 @@
+# Sprint Sync: API + web UI, local blockchain, and an nginx front door.
+#   cp docker.env.example .env      (edit it)
+#   docker compose up -d --build
+# Then open http://<this-machine>:${HTTP_PORT:-80}/
+name: sprint-sync
+
+x-app: &app
+  image: ${SS_IMAGE:-sprint-sync:local}
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+
+services:
+  hardhat:
+    <<: *app
+    # Local dev chain. Reachable only on the compose network (no published port).
+    command: ["node", "node_modules/hardhat/internal/cli/bootstrap.js", "node", "--hostname", "0.0.0.0"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8545',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'eth_blockNumber',params:[]})}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  api:
+    <<: *app
+    depends_on:
+      hardhat:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATA_DIR: /data
+      RPC_URL: http://hardhat:8545
+      CHAIN_ID: "31337"
+      TRUST_PROXY: "1"                  # one reverse proxy (nginx) in front
+      ORG_NAME: ${ORG_NAME:-Sprint Sync}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      TECH_PASSWORD: ${TECH_PASSWORD:-}
+      AUDITOR_PASSWORD: ${AUDITOR_PASSWORD:-}
+    volumes:
+      - data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx-docker.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  data:
