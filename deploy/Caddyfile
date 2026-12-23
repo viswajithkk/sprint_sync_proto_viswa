@@ -1,12 +1,27 @@
 # HTTPS front door for docker-compose.yml.
-# SITE_ADDRESS=wipe.example.org  -> a trusted certificate is obtained and renewed automatically
-# SITE_ADDRESS=localhost         -> a certificate from Caddy's own local authority (browsers show a warning)
-# SITE_ADDRESS=http://10.0.0.5   -> plain HTTP, for closed test networks only
+# SITE_ADDRESS=wipe.example.org           -> a trusted certificate is obtained and renewed automatically
+# SITE_ADDRESS=203.0.113.7 + TLS_MODE=ip  -> the same for a public IP address (short-lived certificate, renewed every few days)
+# SITE_ADDRESS=localhost                  -> a certificate from Caddy's own local authority (browsers show a warning)
+# SITE_ADDRESS=http://10.0.0.5            -> plain HTTP, for closed test networks only
 {
 	skip_install_trust
+	# Browsers send no server name when the address is an IP, so say which certificate to use.
+	default_sni {$SITE_ADDRESS:localhost}
+}
+
+(auto) {
+}
+
+(ip) {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
 }
 
 {$SITE_ADDRESS:localhost} {
+	import {$TLS_MODE:auto}
 	request_body {
 		max_size 10MB
 	}
