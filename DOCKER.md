@@ -1,4 +1,4 @@
-# Running Sprint Sync with Docker
+# Running Secure Data Wipe with Docker
 
 One command starts three containers: **api** (web UI + REST API), **hardhat** (the local blockchain) and **proxy** (Caddy with HTTPS, the only thing exposed).
 Your data (users, devices, certificates, audit log) lives in the `data` volume, so you can rebuild and update the image without losing it.
@@ -8,7 +8,7 @@ Your data (users, devices, certificates, audit log) lives in the `data` volume, 
                                             └── /data  (volume)
 ```
 
-> Layout assumed by the `Dockerfile`: the repo root contains `sprint-sync/` (server) and `sprint-sync-agent/`.
+> Layout assumed by the `Dockerfile`: the repo root contains `secure-data-wipe/` (server) and `secure-data-wipe-agent/`.
 > If yours differs, change the `COPY` lines at the top of the `Dockerfile`.
 
 ## 1. Laptop (Windows / macOS / Linux with Docker Desktop or Docker Engine)
@@ -37,7 +37,7 @@ Docker Desktop hides client IPs behind its own gateway, so all browsers share on
 3. Install Docker and get the code:
    ```bash
    curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER && newgrp docker
-   git clone https://github.com/viswajithkk/sprint_sync_proto_viswa.git && cd sprint_sync_proto_viswa
+   git clone https://github.com/<your-github-user>/secure-data-wipe.git && cd secure-data-wipe
    cp docker.env.example .env && nano .env
    docker compose up -d --build
    ```
@@ -47,14 +47,14 @@ Small instance (1 GB) runs out of memory while building? Build on your laptop an
 
 ```bash
 docker compose build                                                    # on the laptop
-docker save sprint-sync:local sprint-sync-chain:local | gzip | ssh ubuntu@<ip> 'gunzip | docker load'
-ssh ubuntu@<ip> 'cd sprint_sync_proto_viswa && docker compose up -d --no-build'
+docker save secure-data-wipe:local secure-data-wipe-chain:local | gzip | ssh ubuntu@<ip> 'gunzip | docker load'
+ssh ubuntu@<ip> 'cd secure-data-wipe && docker compose up -d --no-build'
 ```
 
 ## 3. Virtual machines as the computers to be wiped
 
 The VM must be able to reach the server's address (**not** `localhost`). For a closed test network without a domain, set
-`SITE_ADDRESS=http://<LAN IP>`; the install commands shown on the website then include `SS_ALLOW_HTTP=1`.
+`SITE_ADDRESS=http://<LAN IP>`; the install commands shown on the website then include `SDW_ALLOW_HTTP=1`.
 On a Windows host, allow Docker through the firewall when asked. Use bridged networking, or NAT with the host's IP.
 
 1. On the website (Admin): **Connected → Add agent**. Optionally link a registered device (its serial is what you type to confirm a wipe).
@@ -62,11 +62,11 @@ On a Windows host, allow Docker through the firewall when asked. Use bridged net
 
 **Linux VM** (root; needs `python3` 3.8+ and `curl`):
 ```bash
-curl -fsSL https://SERVER/agent/install.sh | sudo SS_SERVER=https://SERVER SS_CODE=ABCD-EFGH bash
+curl -fsSL https://SERVER/agent/install.sh | sudo SDW_SERVER=https://SERVER SDW_CODE=ABCD-EFGH bash
 ```
 **Windows VM** (PowerShell **as Administrator**; installs Python via winget if missing):
 ```powershell
-$env:SS_SERVER='https://SERVER'; $env:SS_CODE='ABCD-EFGH'; iex (irm 'https://SERVER/agent/install.ps1')
+$env:SDW_SERVER='https://SERVER'; $env:SDW_CODE='ABCD-EFGH'; iex (irm 'https://SERVER/agent/install.ps1')
 ```
 
 The installer enrolls the computer and starts a background service (systemd on Linux, a SYSTEM scheduled task on Windows). The computer appears **Online** under Connected within about 10 seconds.
@@ -76,7 +76,7 @@ Remove it with `uninstall.sh` / `uninstall.ps1` (also served at `/agent/`) and t
 **Code on computer: Required**, and the service will decline such requests. For computers your IT team wipes remotely, set
 **Code on computer** to **Off** (click it in the Agent column). Every request, acceptance and setting change is in the audit log.
 
-Desktop (GUI) agent for a technician at the keyboard: `/agent/sprint_sync_agent.py` and `/agent/run_agent.bat`. It asks for the code on screen.
+Desktop (GUI) agent for a technician at the keyboard: `/agent/secure_data_wipe_agent.py` and `/agent/run_agent.bat`. It asks for the code on screen.
 Use either the service or the GUI agent on a computer, not both.
 
 ## 4. Test checklist
@@ -98,18 +98,18 @@ Not supported: **All data drives** on Linux (Windows only; the server returns a 
 
 ```bash
 # new version
-# set new version tags for SS_IMAGE and SS_CHAIN_IMAGE in .env, then:
+# set new version tags for SDW_IMAGE and SDW_CHAIN_IMAGE in .env, then:
 git pull && docker compose up -d --build   # the data volume is kept
-# roll back: set SS_IMAGE back to the previous tag and run `docker compose up -d` again
+# roll back: set SDW_IMAGE back to the previous tag and run `docker compose up -d` again
 ```
 
 Always use version tags (`1.0.0`, `1.0.1`), not only `latest`, so a bad release can be undone. Back up before upgrading:
 
 ```bash
 docker compose stop api
-docker run --rm -v sprint-sync_data:/data -v "$PWD":/backup alpine tar czf /backup/sprint-sync-data-$(date +%F).tgz -C /data .
+docker run --rm -v secure-data-wipe_data:/data -v "$PWD":/backup alpine tar czf /backup/secure-data-wipe-data-$(date +%F).tgz -C /data .
 docker compose start api
-# restore: stop api, then: docker run --rm -v sprint-sync_data:/data -v "$PWD":/backup alpine sh -c "cd /data && tar xzf /backup/<file>.tgz"
+# restore: stop api, then: docker run --rm -v secure-data-wipe_data:/data -v "$PWD":/backup alpine sh -c "cd /data && tar xzf /backup/<file>.tgz"
 ```
 
 Initial passwords are applied only when the database is first created. To start over completely: `docker compose down -v`.
@@ -117,13 +117,13 @@ Initial passwords are applied only when the database is first created. To start 
 ## 6. Publishing the image (when you are ready)
 
 ```bash
-docker build -t ghcr.io/<your-github-user>/sprint-sync:1.0.0 .
-docker build --target chain -t ghcr.io/<your-github-user>/sprint-sync-chain:1.0.0 .
+docker build -t ghcr.io/<your-github-user>/secure-data-wipe:1.0.0 .
+docker build --target chain -t ghcr.io/<your-github-user>/secure-data-wipe-chain:1.0.0 .
 echo $GITHUB_TOKEN | docker login ghcr.io -u <your-github-user> --password-stdin
-docker push ghcr.io/<your-github-user>/sprint-sync:1.0.0
-docker push ghcr.io/<your-github-user>/sprint-sync-chain:1.0.0
+docker push ghcr.io/<your-github-user>/secure-data-wipe:1.0.0
+docker push ghcr.io/<your-github-user>/secure-data-wipe-chain:1.0.0
 ```
-Others then set `SS_IMAGE` and `SS_CHAIN_IMAGE` to those names in `.env` and run `docker compose pull && docker compose up -d --no-build`.
+Others then set `SDW_IMAGE` and `SDW_CHAIN_IMAGE` to those names in `.env` and run `docker compose pull && docker compose up -d --no-build`.
 
 ## 7. Known limits
 

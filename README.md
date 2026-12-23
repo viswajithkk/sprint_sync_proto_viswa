@@ -1,6 +1,6 @@
-# Sprint Sync v2: Verified Data Erasure + Blockchain Certification
+# Secure Data Wiping with Blockchain Certificate Verification
 
-Sprint Sync wipes files and folders on a computer, proves it with a certificate, and records that certificate's
+Secure Data Wipe erases files and folders on a computer, proves it with a certificate, and records that certificate's
 fingerprint on a blockchain registry so changes to a certificate can be detected later. In this release the registry is a
 local test chain that the server itself refills, so it does not yet prove anything independently of the server.
 
@@ -20,7 +20,8 @@ local test chain that the server itself refills, so it does not yet prove anythi
 |---|---|
 | `server/`, `public/` | Express API and the web console (single process, serves both) |
 | `contract/` | `WipeRegistry.sol` and its compiled ABI/bytecode |
-| `sprint-sync-agent/` | Desktop agent (`sprint_sync_agent.py`, GUI), service agent (`sprint_sync_headless.py`), install/uninstall scripts. Standard library only |
+| `secure-data-wipe-agent/` | Desktop agent (`secure_data_wipe_agent.py`, GUI), service agent (`secure_data_wipe_headless.py`), install/uninstall scripts. Standard library only |
+| `installer/` | Builds and tests the desktop app's Windows installer and Linux package |
 | `deploy/` | `setup.sh`, systemd units, nginx configs, one-click upload script |
 | `Dockerfile`, `docker-compose.yml`, `docker.env.example` | Container build and the three-service stack (see [DOCKER.md](DOCKER.md)) |
 | `scripts/` | `selftest.js` (end-to-end test), `compile.js` (recompile the contract) |
@@ -40,7 +41,7 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Hash-chained, append-only **audit log** with a one-click chain integrity check.
 - Blockchain tab: one real node plus clearly labelled **simulated** nodes, contract details, latest blocks.
 
-**Windows agent (v2.2)**
+**Desktop app (Windows + Linux)**
 - Dry-run scan, typed confirmation phrase (`WIPE 12 FILES`) and a final dialog before anything is touched.
 - Overwrite with read-back verification. Files are deleted only after **every** file has been overwritten and verified.
 - Methods: DoD-style 3-pass (00, FF, random), NIST 800-88 Clear (1-pass zeros), Random 3-pass.
@@ -48,7 +49,7 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Works offline: certificates are kept locally and submitted later.
 
 **Unattended service agent (Windows + Linux)**
-- `sprint_sync_headless.py` runs with no window: a systemd service on Linux, a SYSTEM scheduled task on Windows.
+- `secure_data_wipe_headless.py` runs with no window: a systemd service on Linux, a SYSTEM scheduled task on Windows.
 - IT admins install it remotely with one command shown in **Connected → Add agent**
   (the server hosts the installers at `/agent/install.ps1` and `/agent/install.sh`). Needs Python 3.8+ (the Windows installer adds it with winget if missing).
 - A service has no screen, so requests that need the on-computer code are declined. For unattended computers an Admin sets **Code on computer** to Off.
@@ -96,30 +97,26 @@ On first start the contract is deployed automatically and three accounts are cre
 ### Install on an Ubuntu server
 
 ```bash
-scp sprint-sync.zip ubuntu@<server-ip>:~
+scp secure-data-wipe.zip ubuntu@<server-ip>:~
 ssh ubuntu@<server-ip>
-sudo apt-get install -y unzip && unzip sprint-sync.zip && cd sprint-sync
+sudo apt-get install -y unzip && unzip secure-data-wipe.zip && cd secure-data-wipe
 bash deploy/setup.sh
 ```
 
 `setup.sh` installs dependencies, creates `.env` with a random `JWT_SECRET`, installs and starts the `hardhat` and
-`sprint-sync-api` systemd services, points nginx (port 80) at the app and checks the blockchain connection.
+`secure-data-wipe-api` systemd services, points nginx (port 80) at the app and checks the blockchain connection.
 
 Update a running server from Windows: edit the `KEY` and `HOST` lines at the top of `deploy\deploy-to-server.bat`, then run it.
 
 ### Computers to be wiped
 
 - **Remote, for IT teams (recommended):** Admin → Connected → **Add agent**, then run the command shown for Windows or Linux. See [DOCKER.md](DOCKER.md#3-virtual-machines-as-the-computers-to-be-wiped).
-  Without Docker, copy the files from `sprint-sync-agent/` into `sprint-sync/agent-dist/` so the server can serve them at `/agent/`.
-- **Desktop agent, technician at the keyboard (Windows):**
+  Without Docker, copy the files from `secure-data-wipe-agent/` into `secure-data-wipe/agent-dist/` so the server can serve them at `/agent/`.
+- **Desktop app, technician at the keyboard:** install it from the project's Releases page.
+  - Windows 10/11: run `SecureDataWipe-Agent-Setup.exe`, then open **Secure Data Wipe** from the Start menu or search. Uninstall it under Settings > Apps.
+  - Ubuntu 22.04+ / Debian 12+: `sudo apt install ./secure-data-wipe.deb`, then open it from the app menu or run `secure-data-wipe`. Remove it with `sudo apt remove secure-data-wipe`.
 
-```
-1. Install Python 3.11+ from python.org (tick "Add python.exe to PATH").
-2. Copy sprint-sync-agent\ to a folder that holds nothing you want to wipe.
-3. Double-click run_agent.bat.
-```
-
-See [`sprint-sync-agent/README.md`](sprint-sync-agent/README.md) for connecting, enrolling and remote wipe on the computer side.
+See [`secure-data-wipe-agent/README.md`](secure-data-wipe-agent/README.md) for connecting, enrolling and remote wipe on the computer side.
 To appear under **Connected**: Admin → Connected → **Add agent** → copy the code → agent's *Server connection* tab → *Device enrollment*.
 
 ## Default accounts
@@ -144,7 +141,7 @@ first start, or leave them empty: random temporary passwords are then printed on
 | `CHAIN_ID` | `31337` | Chain ID |
 | `CHAIN_PRIVATE_KEY` | Hardhat test key #0 | Account that writes to the registry. The default is a public test key and is refused unless `CHAIN_ID` is `31337` |
 | `TRUST_PROXY` | `loopback` | Number of reverse proxies in front, or their addresses |
-| `ORG_NAME` | Sprint Sync | Shown in the UI and on certificates |
+| `ORG_NAME` | Secure Data Wipe | Shown in the UI and on certificates |
 | `DATA_DIR` | `data` | SQLite database location (back it up) |
 | `JWT_SECRET` | auto-generated into the DB | Session signing secret |
 | `ADMIN_PASSWORD`, `TECH_PASSWORD`, `AUDITOR_PASSWORD` | random | Initial passwords (first run only) |
@@ -201,12 +198,12 @@ The remote wipe and agent channel are not yet covered by automated tests.
 ## Operations
 
 ```bash
-sudo systemctl status hardhat sprint-sync-api
-journalctl -u sprint-sync-api -f
+sudo systemctl status hardhat secure-data-wipe-api
+journalctl -u secure-data-wipe-api -f
 curl localhost:3000/api/health
 ```
 
-Data lives in `data/sprintsync.db` (SQLite, back it up). Configuration lives in `.env`.
+Data lives in `data/securedatawipe.db` (SQLite, back it up). Configuration lives in `.env`.
 
 ## Limitations (read before relying on this)
 

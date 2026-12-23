@@ -1,8 +1,8 @@
 # Runs every automated test against the real Docker setup, in a throwaway copy:
-#   docker compose -p ss-test -f docker-compose.yml -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
-#   docker compose -p ss-test -f docker-compose.yml -f docker-compose.test.yml down -v
+#   docker compose -p sdw-test -f docker-compose.yml -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
+#   docker compose -p sdw-test -f docker-compose.yml -f docker-compose.test.yml down -v
 # On Windows, double-click test-local.bat instead. GitHub Actions runs the same commands.
-# "-p ss-test" keeps it apart from a real installation. No ports are opened on this computer.
+# "-p sdw-test" keeps it apart from a real installation. No ports are opened on this computer.
 x-passwords: &passwords        # only for this throwaway copy
   ADMIN_PASSWORD: ci-only-admin-pw
   TECH_PASSWORD: ci-only-tech-pw
@@ -10,12 +10,12 @@ x-passwords: &passwords        # only for this throwaway copy
 
 services:
   hardhat:
-    image: ${SS_TEST_CHAIN_IMAGE:-sprint-sync-chain:test}
+    image: ${SDW_TEST_CHAIN_IMAGE:-secure-data-wipe-chain:test}
     restart: "no"
     attach: false                      # keep the output to the test results
 
   api:
-    image: ${SS_TEST_IMAGE:-sprint-sync:test}
+    image: ${SDW_TEST_IMAGE:-secure-data-wipe:test}
     restart: "no"
     attach: false
     environment:
@@ -30,13 +30,13 @@ services:
     ports: !reset []
     networks:
       default:
-        aliases: [ss-test.internal]
+        aliases: [sdw-test.internal]
     environment:
-      SITE_ADDRESS: ss-test.internal   # HTTPS with Caddy's own test certificate
+      SITE_ADDRESS: sdw-test.internal   # HTTPS with Caddy's own test certificate
       TLS_MODE: auto
 
   tests:
-    image: sprint-sync-tests:test
+    image: secure-data-wipe-tests:test
     build:
       context: .
       target: test
@@ -45,6 +45,6 @@ services:
         condition: service_started
     environment:
       <<: *passwords
-      BASE: https://ss-test.internal
+      BASE: https://sdw-test.internal
       NODE_TLS_REJECT_UNAUTHORIZED: "0" # accept that test certificate
       NODE_NO_WARNINGS: "1"

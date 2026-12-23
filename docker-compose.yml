@@ -1,8 +1,8 @@
-# Sprint Sync: API + web UI, local blockchain, and a Caddy front door with HTTPS.
+# Secure Data Wipe: API + web UI, local blockchain, and a Caddy front door with HTTPS.
 #   cp docker.env.example .env      (edit it)
 #   docker compose up -d --build
 # Then open https://<SITE_ADDRESS>/
-name: sprint-sync
+name: secure-data-wipe
 
 x-hardened: &hardened
   restart: unless-stopped
@@ -14,7 +14,7 @@ x-hardened: &hardened
 services:
   hardhat:
     <<: *hardened
-    image: ${SS_CHAIN_IMAGE:-sprint-sync-chain:local}
+    image: ${SDW_CHAIN_IMAGE:-secure-data-wipe-chain:local}
     build:
       context: .
       target: chain
@@ -29,7 +29,7 @@ services:
 
   api:
     <<: *hardened
-    image: ${SS_IMAGE:-sprint-sync:local}
+    image: ${SDW_IMAGE:-secure-data-wipe:local}
     build:
       context: .
       target: api
@@ -44,7 +44,7 @@ services:
       RPC_URL: http://hardhat:8545
       CHAIN_ID: "31337"
       TRUST_PROXY: "1"                  # one reverse proxy (Caddy) in front
-      ORG_NAME: ${ORG_NAME:-Sprint Sync}
+      ORG_NAME: ${ORG_NAME:-Secure Data Wipe}
       JWT_SECRET: ${JWT_SECRET:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       TECH_PASSWORD: ${TECH_PASSWORD:-}

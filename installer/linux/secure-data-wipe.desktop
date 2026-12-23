@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Secure Data Wipe
+Comment=Wipe files and folders with a blockchain certificate
+Exec=secure-data-wipe
+Icon=secure-data-wipe
+Terminal=false
+Categories=Utility;Security;
+Keywords=wipe;erase;shred;delete;certificate;
+StartupWMClass=Secure-data-wipe

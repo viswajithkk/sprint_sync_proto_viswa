@@ -1,0 +1,33 @@
+{
+  "name": "secure-data-wipe",
+  "version": "2.1.0",
+  "private": true,
+  "description": "Secure file/folder wiping with blockchain-anchored erasure certificates",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "chain": "npm --prefix chain start",
+    "compile-contract": "node scripts/compile.js",
+    "test": "node --test",
+    "selftest": "node scripts/selftest.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^12.11.1",
+    "ethers": "^6.13.4",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "devDependencies": {
+    "solc": "0.8.20"
+  },
+  "overrides": {
+    "tmp": "^0.2.6"
+  },
+  "allowScripts": {
+    "better-sqlite3": true
+  }
+}

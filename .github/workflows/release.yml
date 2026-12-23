@@ -1,5 +1,5 @@
-# Publishes the Docker images to GitHub's registry (ghcr.io) when a version tag such as v2.1.0 is pushed.
-# Only images that just passed every test are published. No extra secrets are needed.
+# When a version tag such as v2.1.0 is pushed: publishes the Docker images to GitHub's registry (ghcr.io)
+# and puts the Windows and Linux installers on the Releases page. Everything is tested first. No extra secrets are needed.
 name: Release
 
 on:
@@ -14,8 +14,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  windows-installer:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the installer
+        shell: pwsh
+        run: ./installer/windows/build.ps1
+      - name: Install, open and uninstall it
+        shell: pwsh
+        run: ./installer/windows/test.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/SecureDataWipe-Agent-Setup.exe
+          if-no-files-found: error
+
+  linux-package:
+    name: Linux package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the package
+        run: bash installer/linux/build-deb.sh
+      - name: Install, open and remove it
+        run: docker run --rm -v "$PWD":/src:ro "ubuntu:24.04" bash /src/installer/linux/test-deb.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist/secure-data-wipe.deb
+          if-no-files-found: error
+
+  release-page:
+    name: Put the installers on the Releases page
+    needs: [publish, windows-installer, linux-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum SecureDataWipe-Agent-Setup.exe secure-data-wipe.deb > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Secure Data Wipe $GITHUB_REF_NAME" --generate-notes \
+            SecureDataWipe-Agent-Setup.exe secure-data-wipe.deb SHA256SUMS.txt
+
   publish:
     name: Test and publish images
+    needs: [windows-installer, linux-package]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -23,7 +86,7 @@ jobs:
       packages: write
     env:
       COMPOSE_FILE: docker-compose.yml:docker-compose.test.yml
-      COMPOSE_PROJECT_NAME: ss-test
+      COMPOSE_PROJECT_NAME: sdw-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,8 +94,8 @@ jobs:
           persist-credentials: false
       - name: The tag must match package.json and be on main
         run: |
-          version="$(node -p 'require("./sprint-sync/package.json").version')"
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in sprint-sync/package.json"; exit 1; }
+          version="$(node -p 'require("./secure-data-wipe/package.json").version')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in secure-data-wipe/package.json"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This tag is not on the main branch"; exit 1; }
       - name: Build the images and run all tests
         run: docker compose up --build --abort-on-container-exit --exit-code-from tests
@@ -48,7 +111,7 @@ jobs:
       - name: Publish the tested images
         run: |
           version="${GITHUB_REF_NAME#v}"; owner="${GITHUB_REPOSITORY_OWNER,,}"
-          for name in sprint-sync sprint-sync-chain; do
+          for name in secure-data-wipe secure-data-wipe-chain; do
             for tag in "$version" latest; do
               docker tag "$name:test" "ghcr.io/$owner/$name:$tag"
               docker push "ghcr.io/$owner/$name:$tag"

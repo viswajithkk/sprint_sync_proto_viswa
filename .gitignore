@@ -12,7 +12,7 @@ secrets/
 # agent_config.json and certificates/ hold usernames, hostnames and real file paths.
 agent_state.json
 agent_config.json
-sprint-sync-agent/certificates/
+secure-data-wipe-agent/certificates/
 **/certificates/
 *.before-*
 
@@ -46,10 +46,10 @@ dist/
 *.spec
 
 # ---------- Packaging / uploads ----------
-sprint-sync/agent-dist/
+secure-data-wipe/agent-dist/
 *.zip
 *.tar.gz
-ss-new/
+sdw-new/
 
 # ---------- Logs ----------
 *.log
