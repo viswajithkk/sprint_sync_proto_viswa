@@ -144,7 +144,7 @@ first start, or leave them empty: random temporary passwords are then printed on
 | `CHAIN_ID` | `31337` | Chain ID |
 | `CHAIN_PRIVATE_KEY` | Hardhat test key #0 | Account that writes to the registry. The default is a public test key and is refused unless `CHAIN_ID` is `31337` |
 | `TRUST_PROXY` | `loopback` | Number of reverse proxies in front, or their addresses |
-| `ORG_NAME` | Sprint Sync IV - Sri Sairam Institute of Technology | Shown in the UI and on certificates |
+| `ORG_NAME` | Sprint Sync | Shown in the UI and on certificates |
 | `DATA_DIR` | `data` | SQLite database location (back it up) |
 | `JWT_SECRET` | auto-generated into the DB | Session signing secret |
 | `ADMIN_PASSWORD`, `TECH_PASSWORD`, `AUDITOR_PASSWORD` | random | Initial passwords (first run only) |

@@ -2,7 +2,7 @@
   "name": "sprint-sync",
   "version": "2.1.0",
   "private": true,
-  "description": "Secure file/folder wiping with blockchain-anchored erasure certificates (Sprint Sync IV)",
+  "description": "Secure file/folder wiping with blockchain-anchored erasure certificates",
   "main": "server/index.js",
   "engines": {
     "node": ">=20"

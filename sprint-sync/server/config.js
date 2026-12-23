@@ -23,7 +23,7 @@ module.exports = {
   dataDir: path.resolve(ROOT, e.DATA_DIR || "data"),
   wipeRoot: path.resolve(ROOT, e.WIPE_ROOT || "wipe-zone"),
   webWipe: e.ENABLE_WEB_WIPE === "true",   // website wipe is disabled: wiping is done by the Windows agent
-  org: e.ORG_NAME || "Sprint Sync IV - Sri Sairam Institute of Technology",
+  org: e.ORG_NAME || "Sprint Sync",
   jwtSecret: e.JWT_SECRET || "",
   seed: {
     admin: e.ADMIN_PASSWORD || "",
