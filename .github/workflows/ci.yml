@@ -57,6 +57,27 @@ jobs:
         run: npm audit --audit-level=high || echo "::warning::The test blockchain packages have known vulnerabilities"
         working-directory: sprint-sync/chain
 
+  node:
+    name: Node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+        working-directory: sprint-sync
+      - run: npm test
+        working-directory: sprint-sync
+
   docker:
     name: Docker build and tests
     runs-on: ubuntu-latest
