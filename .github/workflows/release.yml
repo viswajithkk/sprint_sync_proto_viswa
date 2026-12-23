@@ -1,0 +1,59 @@
+# Publishes the Docker images to GitHub's registry (ghcr.io) when a version tag such as v2.1.0 is pushed.
+# Only images that just passed every test are published. No extra secrets are needed.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Test and publish images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.test.yml
+      COMPOSE_PROJECT_NAME: ss-test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag must match package.json and be on main
+        run: |
+          version="$(node -p 'require("./sprint-sync/package.json").version')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in sprint-sync/package.json"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This tag is not on the main branch"; exit 1; }
+      - name: Build the images and run all tests
+        run: docker compose up --build --abort-on-container-exit --exit-code-from tests
+      - name: Server logs
+        if: failure()
+        run: docker compose logs --tail 80 hardhat api proxy
+      - name: Sign in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the tested images
+        run: |
+          version="${GITHUB_REF_NAME#v}"; owner="${GITHUB_REPOSITORY_OWNER,,}"
+          for name in sprint-sync sprint-sync-chain; do
+            for tag in "$version" latest; do
+              docker tag "$name:test" "ghcr.io/$owner/$name:$tag"
+              docker push "ghcr.io/$owner/$name:$tag"
+            done
+          done
+      - name: Clean up
+        if: always()
+        run: docker compose down -v

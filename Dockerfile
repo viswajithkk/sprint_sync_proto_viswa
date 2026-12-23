@@ -27,6 +27,18 @@ RUN apt-get update \
 COPY sprint-sync/package.json sprint-sync/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
+# ---- automated tests: only used by docker-compose.test.yml, never published ----
+FROM deps AS test
+ENV HOME=/tmp
+COPY sprint-sync/server ./server
+COPY sprint-sync/public ./public
+COPY sprint-sync/contract ./contract
+COPY sprint-sync/docs ./docs
+COPY sprint-sync/scripts ./scripts
+COPY sprint-sync/test ./test
+USER node
+CMD ["sh", "-c", "npm test -- --test-reporter=spec && npm run selftest"]
+
 # ---- API runtime (last stage, so it is the default target) ----
 FROM base AS api
 LABEL org.opencontainers.image.title="Sprint Sync" \

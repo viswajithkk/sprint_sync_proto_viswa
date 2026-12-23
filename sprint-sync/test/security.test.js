@@ -12,7 +12,7 @@ async function startServer(t, env = {}, dir = fs.mkdtempSync(path.join(os.tmpdir
   let log = ""; p.stdout.on("data", d => log += d); p.stderr.on("data", d => log += d);
   const exited = new Promise(r => p.on("exit", r));
   t.after(async () => { p.kill(); await exited; });
-  for (let i = 0; i < 100 && !log.includes("listening on"); i++) { if (p.exitCode !== null) break; await new Promise(r => setTimeout(r, 100)); }
+  for (let i = 0; i < 300 && !log.includes("listening on"); i++) { if (p.exitCode !== null) break; await new Promise(r => setTimeout(r, 100)); }
   const api = async (url, { method, body, token, ip } = {}) => {
     const r = await fetch(base + url, { method: method || (body ? "POST" : "GET"), headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...(ip ? { "X-Forwarded-For": ip } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: r.status, data: await r.json() };
