@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
 # Sprint Sync agent installer for Linux (systemd). Run as root:
-#   curl -fsSL http://SERVER/agent/install.sh | sudo SS_SERVER=http://SERVER SS_CODE=ABCD-EFGH bash
-# Optional: SS_DIR (install folder, default /opt/sprint-sync-agent), SS_FORCE=1 (re-enroll), SS_SKIP_SERVICE=1 (enroll only).
+#   curl -fsSL https://SERVER/agent/install.sh | sudo SS_SERVER=https://SERVER SS_CODE=ABCD-EFGH bash
+# Optional: SS_DIR (install folder, default /opt/sprint-sync-agent), SS_FORCE=1 (re-enroll), SS_SKIP_SERVICE=1 (enroll only),
+#   SS_ALLOW_HTTP=1 (permit an unencrypted http:// server; closed test networks only).
 set -euo pipefail
 
 SERVER="${SS_SERVER:-}"; CODE="${SS_CODE:-}"; DIR="${SS_DIR:-/opt/sprint-sync-agent}"
-[ -n "$SERVER" ] && [ -n "$CODE" ] || { echo "Set SS_SERVER (e.g. http://10.0.0.5) and SS_CODE (from Connected > Add agent)." >&2; exit 1; }
+[ -n "$SERVER" ] && [ -n "$CODE" ] || { echo "Set SS_SERVER (e.g. https://wipe.example.org) and SS_CODE (from Connected > Add agent)." >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || { echo "Run as root (use sudo)." >&2; exit 1; }
 SERVER="${SERVER%/}"
+PROTO="=https"; ENROLL_ARGS=()
+case "$SERVER" in
+  https://*) ;;
+  http://*)
+    [ "${SS_ALLOW_HTTP:-0}" = "1" ] || { echo "Refusing $SERVER: over unencrypted HTTP, anyone on the network could replace the agent, which runs as root. Use https://, or set SS_ALLOW_HTTP=1 on a closed test network." >&2; exit 1; }
+    PROTO="=http,https"; ENROLL_ARGS=(--allow-http) ;;
+  *) echo "SS_SERVER must start with https://" >&2; exit 1 ;;
+esac
 
 PY="$(command -v python3 || true)"
 [ -n "$PY" ] || { echo "python3 (3.8+) is required. Install it first, e.g. 'apt-get install -y python3' or 'dnf install -y python3'." >&2; exit 1; }
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { echo "Python 3.8 or newer is required." >&2; exit 1; }
 
 fetch() {
-  if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
-  elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+  if command -v curl >/dev/null 2>&1; then curl -fsSL --proto "$PROTO" "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then wget -q --max-redirect=0 -O "$2" "$1"
   else echo "curl or wget is required." >&2; exit 1; fi
 }
 
@@ -30,7 +39,7 @@ fetch "$SERVER/agent/sprint_sync_headless.py" "$DIR/sprint_sync_headless.py"
 chmod 700 "$DIR/sprint_sync_headless.py"
 
 echo "==> Enrolling with $SERVER"
-"$PY" "$DIR/sprint_sync_headless.py" enroll --server "$SERVER" --code "$CODE"
+"$PY" -I "$DIR/sprint_sync_headless.py" enroll --server "$SERVER" --code "$CODE" ${ENROLL_ARGS[@]+"${ENROLL_ARGS[@]}"}
 
 if [ "${SS_SKIP_SERVICE:-0}" = "1" ]; then
   echo "Enrolled. Service NOT installed (SS_SKIP_SERVICE=1). Start it with: $PY $DIR/sprint_sync_headless.py run"
@@ -50,7 +59,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$DIR
-ExecStart=$PY $DIR/sprint_sync_headless.py run
+ExecStart=$PY -I $DIR/sprint_sync_headless.py run
 Restart=on-failure
 RestartSec=10
 User=root

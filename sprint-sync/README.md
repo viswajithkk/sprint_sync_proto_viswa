@@ -3,7 +3,7 @@
 Complete rewrite of the server side. One Node.js process serves the web UI **and** the REST API; a Hardhat node
 provides the Ethereum chain; the API is the **only** blockchain writer (no keys or tokens ever reach the browser).
 
-## Install on the EC2 server (Ubuntu, Node 20 already installed)
+## Install on the EC2 server (Ubuntu, Node 22.13+ already installed)
 
 ```bash
 # on your PC: upload the zip
@@ -18,13 +18,8 @@ bash deploy/setup.sh
 (replacing the old ones), points nginx (port 80) at the app, deploys the contract automatically and runs a self-test.
 Your old `/home/ubuntu/wipe` folder is not touched.
 
-Open `http://<server-ip>/`. First-time logins (**change them**; use the Password button):
-
-| Role | User | Password |
-|---|---|---|
-| Admin | admin | Admin@12345 |
-| Technician | tech | Tech@12345 |
-| Auditor | auditor | Audit@12345 |
+First logins are `admin`, `tech` and `auditor`. Their temporary passwords are printed once in the server log
+(`sudo journalctl -u sprint-sync-api`) and must be changed at first login.
 
 ## How it works
 Wiping is done by the **Windows agent** (separate zip). The agent logs in, shows the devices registered here, wipes a folder/file with
@@ -54,8 +49,8 @@ is not linked to a device), tick the acknowledgement, send. Requests expire afte
 Unzip the project on your PC and double-click `deploy\deploy-to-server.bat` (uploads public/, server/, scripts/, deploy/ and restarts the API).
 
 ## Windows agent
-Certificates made by `sprint_sync_agent.py` use the same schema. In **Certificates -> Import Windows agent certificate** upload the JSON
-from the `certificates/` folder; the server validates it and anchors it. (Tested with a simulated agent-format certificate, not with real agent output.)
+Certificates made by `sprint_sync_agent.py` use the same schema. Submit them from the agent
+after enrolling the computer; the server refuses unsigned certificates.
 
 ## API summary (all JSON; `Authorization: Bearer <token>` except public routes)
 | Method | Path | Role |
@@ -79,7 +74,8 @@ from the `certificates/` folder; the server validates it and anchors it. (Tested
 sudo systemctl status hardhat sprint-sync-api
 journalctl -u sprint-sync-api -f
 curl localhost:3000/api/health
-ENABLE_WEB_WIPE=true npm test   # full self-test (needs web wipe enabled in .env and a restart)
+npm test                        # security tests
+npm run selftest                # full self-test (see the main README)
 ```
 Data: `data/sprintsync.db` (SQLite - back it up). Config: `.env`.
 

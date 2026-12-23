@@ -3,7 +3,7 @@
 Sprint Sync Agent, headless / service edition (Windows + Linux, Python 3.8+, standard library only).
 
 Runs in the background with no window, so IT teams can install it remotely:
-    sprint_sync_headless.py enroll --server http://HOST --code ABCD-EFGH     (one time)
+    sprint_sync_headless.py enroll --server https://HOST --code ABCD-EFGH    (one time)
     sprint_sync_headless.py run                                              (the service loop)
 
 What it does
@@ -40,12 +40,13 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-APP_VERSION = "2.3.0-svc"
+APP_VERSION = "2.4.0-svc"
 HEARTBEAT_SECONDS = 10
 CHUNK = 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent
@@ -357,10 +358,22 @@ class ApiError(Exception):
         self.status = status
 
 
+def server_url(url, allow_http):
+    """Normalise the server address. Plain HTTP exposes the agent token, so it needs explicit permission."""
+    url = url.strip()
+    if "://" not in url:
+        url = "https://" + url
+    p = urllib.parse.urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ApiError(0, "Not a valid server address: %s" % url)
+    if p.scheme == "http" and not allow_http and p.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ApiError(0, "%s uses unencrypted HTTP. Use https://, or enroll with --allow-http on a closed test network." % url)
+    return url.rstrip("/")
+
+
 class Server:
-    def __init__(self, url):
-        url = url.strip().rstrip("/")
-        self.url = url if url.startswith(("http://", "https://")) else "http://" + url
+    def __init__(self, url, allow_http=False):
+        self.url = server_url(url, allow_http)
 
     def _req(self, method, path, body=None, bearer=None, timeout=30):
         headers = {"Content-Type": "application/json"}
@@ -458,7 +471,7 @@ def execute_command(srv: Server, token: str, cid: str, info: dict, device_id, ca
 class Runner:
     def __init__(self, state):
         self.state = state
-        self.srv = Server(state["server"])
+        self.srv = Server(state["server"], bool(state.get("allowHttp")))
         self.token = state["token"]
         self.stop = threading.Event()
         self.cancel = threading.Event()
@@ -529,13 +542,14 @@ class Runner:
 # ============================================================ CLI
 def cmd_enroll(args) -> int:
     code = args.code.strip()
-    srv = Server(args.server)
     try:
+        srv = Server(args.server, args.allow_http)
         r = srv.enroll(code, socket.gethostname(), "%s %s" % (platform.system(), platform.release()))
     except ApiError as e:
         print("Enrollment failed: %s" % e, file=sys.stderr)
         return 1
-    save_private_json(STATE_FILE, {"agentId": r["agentId"], "deviceId": r.get("deviceId"), "token": r["token"], "server": srv.url})
+    save_private_json(STATE_FILE, {"agentId": r["agentId"], "deviceId": r.get("deviceId"), "token": r["token"], "server": srv.url,
+                                   "allowHttp": bool(args.allow_http)})
     print("Enrolled as %s on %s" % (r["agentId"], srv.url))
     return 0
 
@@ -544,9 +558,13 @@ def cmd_run(_args) -> int:
     setup_logging()
     state = load_json(STATE_FILE, {})
     if not state.get("token") or not state.get("server"):
-        log.error("Not enrolled. Run: %s enroll --server http://HOST --code CODE", Path(sys.argv[0]).name)
+        log.error("Not enrolled. Run: %s enroll --server https://HOST --code CODE", Path(sys.argv[0]).name)
         return 3
-    runner = Runner(state)
+    try:
+        runner = Runner(state)
+    except ApiError as e:
+        log.error("%s", e)
+        return 3
 
     def stop(*_):
         log.info("Stop requested")
@@ -573,6 +591,7 @@ def main(argv=None) -> int:
     e = sub.add_parser("enroll", help="enroll this computer with a one-time code")
     e.add_argument("--server", required=True)
     e.add_argument("--code", required=True)
+    e.add_argument("--allow-http", action="store_true", help="permit an unencrypted http:// server (closed test networks only)")
     e.set_defaults(fn=cmd_enroll)
     r = sub.add_parser("run", help="run the agent loop (this is what the service runs)")
     r.set_defaults(fn=cmd_run)

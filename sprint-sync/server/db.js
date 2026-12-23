@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS enroll_codes(code_hash TEXT PRIMARY KEY, device_id TE
 `);
 db.exec(`CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, scope TEXT NOT NULL, paths TEXT NOT NULL DEFAULT '[]', method TEXT NOT NULL, status TEXT NOT NULL, require_code INTEGER NOT NULL, code_hash TEXT, attempts INTEGER NOT NULL DEFAULT 0, requested_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, accepted_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, message TEXT, certificate_ids TEXT NOT NULL DEFAULT '[]', result TEXT);`);
 if (!db.prepare("PRAGMA table_info(agents)").all().some(c => c.name === "require_confirm")) db.exec("ALTER TABLE agents ADD COLUMN require_confirm INTEGER NOT NULL DEFAULT 1");
+const addColumn = (table, name, def) => { if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`); };
+addColumn("users", "token_version", "INTEGER NOT NULL DEFAULT 0");   // raised to end every session of a user
+addColumn("users", "must_change", "INTEGER NOT NULL DEFAULT 0");     // must set a new password before anything else
+addColumn("agents", "sign_key", "TEXT");                             // checks certificate signatures from this agent
+addColumn("certificates", "submitted_by", "TEXT");
+addColumn("certificates", "agent_id", "TEXT");
 const ZERO = "0".repeat(64);
 const auditRow = (prev, time, user, role, action, detail) => sha256(`${prev}|${time}|${user}|${role}|${action}|${detail}`);
 

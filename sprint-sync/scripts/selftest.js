@@ -1,7 +1,9 @@
-// End-to-end self test against a RUNNING server started with ENABLE_WEB_WIPE=true:  ENABLE_WEB_WIPE=true npm start ; npm test   (BASE=http://127.0.0.1:3000 ADMIN_PASSWORD=... npm test)
+// End-to-end self test against a RUNNING server with a fresh database, the dev chain and ENABLE_WEB_WIPE=true.
+// Start the server and this script with the same ADMIN_PASSWORD, TECH_PASSWORD and AUDITOR_PASSWORD:  npm run selftest
 const crypto = require("crypto"), cert = require("../server/certificate");
 const BASE = process.env.BASE || "http://127.0.0.1:3000";
-const PW = process.env.TECH_PASSWORD || "Tech@12345";
+const { ADMIN_PASSWORD, TECH_PASSWORD: PW, AUDITOR_PASSWORD } = process.env;
+if (!ADMIN_PASSWORD || !PW || !AUDITOR_PASSWORD) { console.error("Set ADMIN_PASSWORD, TECH_PASSWORD and AUDITOR_PASSWORD to the server's initial passwords."); process.exit(1); }
 let token = "", pass = 0, fail = 0;
 const ok = (c, m) => { c ? pass++ : fail++; console.log(`${c ? "PASS" : "FAIL"}  ${m}`); };
 async function api(p, { method = "GET", body, auth = true } = {}) {
@@ -9,10 +11,11 @@ async function api(p, { method = "GET", body, auth = true } = {}) {
   return { status: r.status, data: await r.json().catch(() => ({})) };
 }
 (async () => {
-  let r = await api("/health", { auth: false }); ok(r.data.ok && r.data.blockchain.reachable, "health + blockchain reachable");
+  let r = await api("/health", { auth: false }); ok(r.data.ok && !r.data.blockchain, "public health shows no details");
   r = await api("/devices", { auth: false }); ok(r.status === 401, "API rejects unauthenticated access");
   r = await api("/auth/login", { method: "POST", body: { username: "tech", password: "wrong" }, auth: false }); ok(r.status === 401, "bad password rejected");
   r = await api("/auth/login", { method: "POST", body: { username: "tech", password: PW }, auth: false }); token = r.data.token; ok(!!token, "technician login");
+  r = await api("/health"); ok(r.data.blockchain && r.data.blockchain.reachable, "blockchain reachable");
   const devId = "TEST-" + Date.now().toString(36), serial = "SN-" + crypto.randomBytes(3).toString("hex");
   r = await api("/devices", { method: "POST", body: { id: devId, serial, model: "Selftest Laptop", storage: "256 GB", department: "QA" } }); ok(r.status === 201, "register device");
   r = await api("/wipe/sandbox/seed", { method: "POST" }); const dir = r.data.path; ok(!!dir, "create sample data: " + dir);
@@ -36,9 +39,14 @@ async function api(p, { method = "GET", body, auth = true } = {}) {
     { pass: 3, pattern: "RANDOM", bytes_written: 10, verification: "passed", sha256_of_pass_data: crypto.randomBytes(32).toString("hex") }] };
   const ag = { certificate_id: crypto.randomUUID(), operator_id: "agent-op", hostname: "WIN-PC", target: "C:\\tmp", target_type: "directory", file_count: 1, total_bytes: 10, algorithm: "DoD-style 3-pass overwrite", started_at: "2026-12-06T10:00:00Z", completed_at: "2026-12-06T10:01:00Z", status: "SUCCESS", verification: "ALL_PASSES_VERIFIED", files: [f], tool: { name: "Sprint Sync Wipe Agent", version: "1.0.1" } };
   ag.certificate_hash = cert.hashOf(ag);
-  r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId } }); ok(r.status === 201 && r.data.anchor_status === "anchored", "agent certificate ingested + anchored");
-  r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag } }); ok(r.status === 409, "duplicate certificate rejected");
-  r = await api("/auth/login", { method: "POST", body: { username: "auditor", password: process.env.AUDITOR_PASSWORD || "Audit@12345" }, auth: false }); token = r.data.token;
+  const techToken = token; token = (await api("/auth/login", { method: "POST", body: { username: "admin", password: ADMIN_PASSWORD }, auth: false })).data.token;
+  const code = (await api("/agents/enroll-code", { method: "POST", body: {} })).data.code; token = techToken;
+  const agent = (await api("/agent/enroll", { method: "POST", body: { code, hostname: "WIN-PC" }, auth: false })).data;
+  const hmac = (k, v) => crypto.createHmac("sha256", k).update(v).digest("hex"), signature = hmac(hmac(agent.token, "sprint-sync-certificate-v1"), ag.certificate_hash);
+  r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId } }); ok(r.status === 403, "unsigned certificate rejected");
+  r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId, agentId: agent.agentId, signature } }); ok(r.status === 201 && r.data.anchor_status === "anchored", "agent certificate ingested + anchored");
+  r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, agentId: agent.agentId, signature } }); ok(r.status === 409, "duplicate certificate rejected");
+  r = await api("/auth/login", { method: "POST", body: { username: "auditor", password: AUDITOR_PASSWORD }, auth: false }); token = r.data.token;
   r = await api("/audit/verify"); ok(r.data.ok, `audit hash-chain intact (${r.data.checked} entries)`);
   r = await api("/devices", { method: "POST", body: { id: "X1", serial: "1", model: "m" } }); ok(r.status === 403, "auditor cannot register devices (RBAC)");
   console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

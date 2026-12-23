@@ -1,11 +1,25 @@
 # syntax=docker/dockerfile:1
 # Build context = the repo root (the folder that contains sprint-sync/ and sprint-sync-agent/).
-#   docker build -t sprint-sync:1.0.0 .
-# One image runs both the API/web UI and (with a different command) the local Hardhat chain.
-ARG NODE_VERSION=22
+#   docker build -t sprint-sync:2.1.0 .                              the API + web UI
+#   docker build --target chain -t sprint-sync-chain:2.1.0 .         the local dev blockchain (Hardhat)
+# The base image is pinned by digest. To update it: docker pull node:22-bookworm-slim, then copy the new digest here.
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS base
 
-# ---- stage 1: install production dependencies (better-sqlite3 may need to compile) ----
-FROM node:${NODE_VERSION}-bookworm-slim AS deps
+# ---- local dev blockchain: separate image, so Hardhat and its packages never ship with the API ----
+FROM base AS chain
+LABEL org.opencontainers.image.title="Sprint Sync dev chain" \
+      org.opencontainers.image.source="https://github.com/viswajithkk/sprint_sync_proto_viswa"
+ENV HOME=/tmp
+WORKDIR /chain
+COPY sprint-sync/chain/package.json sprint-sync/chain/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY sprint-sync/chain/hardhat.config.js ./
+USER node
+EXPOSE 8545
+CMD ["node_modules/.bin/hardhat", "node", "--hostname", "0.0.0.0"]
+
+# ---- API production dependencies (better-sqlite3 may need to compile) ----
+FROM base AS deps
 WORKDIR /build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 make g++ \
@@ -13,8 +27,8 @@ RUN apt-get update \
 COPY sprint-sync/package.json sprint-sync/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-# ---- stage 2: runtime ----
-FROM node:${NODE_VERSION}-bookworm-slim
+# ---- API runtime (last stage, so it is the default target) ----
+FROM base AS api
 LABEL org.opencontainers.image.title="Sprint Sync" \
       org.opencontainers.image.description="Verified data erasure with blockchain-anchored certificates" \
       org.opencontainers.image.source="https://github.com/viswajithkk/sprint_sync_proto_viswa"
@@ -22,12 +36,11 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
     DATA_DIR=/data \
-    HARDHAT_DISABLE_TELEMETRY_PROMPT=true \
     HOME=/tmp
 WORKDIR /app
 
 COPY --from=deps /build/node_modules ./node_modules
-COPY sprint-sync/package.json sprint-sync/hardhat.config.js ./
+COPY sprint-sync/package.json ./
 COPY sprint-sync/server ./server
 COPY sprint-sync/public ./public
 COPY sprint-sync/contract ./contract

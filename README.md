@@ -1,7 +1,8 @@
 # Sprint Sync v2: Verified Data Erasure + Blockchain Certification
 
 Sprint Sync wipes files and folders on a computer, proves it with a certificate, and records that certificate's
-fingerprint on a blockchain registry so anyone can check it later and nobody can quietly change it.
+fingerprint on a blockchain registry so changes to a certificate can be detected later. In this release the registry is a
+local test chain that the server itself refills, so it does not yet prove anything independently of the server.
 
 > **Status: prototype.** It runs end to end, but it is not yet hardened for production use.
 > Read [Limitations](#limitations-read-before-relying-on-this) first.
@@ -34,7 +35,7 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Overview, Devices, Connected, Certificates, Verify, Blockchain, Logs, Audit and Users tabs.
 - Device inventory with per-device certificate history.
 - Certificates: view, print or save as PDF, download JSON.
-- **Public verification** (no login): by certificate ID, hash, transaction hash or device ID, or by uploading a certificate file.
+- **Public verification** (no login): by certificate ID, hash or transaction hash, or by uploading a certificate file.
   Results: `VALID`, `TAMPERED`, `NOT_ON_CHAIN`, `INVALID`, `CHAIN_UNAVAILABLE`, `NOT_FOUND`. Shareable link: `/#verify=<certificate-id>`.
 - Hash-chained, append-only **audit log** with a one-click chain integrity check.
 - Blockchain tab: one real node plus clearly labelled **simulated** nodes, contract details, latest blocks.
@@ -75,16 +76,16 @@ cp docker.env.example .env      # set the passwords (and HTTP_PORT if 80 is busy
 docker compose up -d --build
 ```
 
-Open `http://localhost/` (or your `HTTP_PORT`). This starts the web UI + API, the local blockchain and an nginx front door;
+Open `https://localhost/` (or your `SITE_ADDRESS`). This starts the web UI + API, the local blockchain and a Caddy HTTPS front door;
 your data lives in a Docker volume and survives updates. Step-by-step instructions for a laptop, AWS and virtual machines,
 updating, backups and a test checklist are in **[DOCKER.md](DOCKER.md)**.
 
 ### Run locally (development)
 
-Requires Node.js 20+ (Node 22 recommended for the Hardhat version in `package-lock.json`).
+Requires Node.js 22.13+.
 
 ```bash
-npm install
+npm install && npm --prefix chain install
 cp .env.example .env          # then edit it (see Configuration)
 npm run chain                 # terminal 1: local Hardhat chain on 127.0.0.1:8545
 npm start                     # terminal 2: web UI + API on http://127.0.0.1:3000
@@ -123,14 +124,8 @@ To appear under **Connected**: Admin → Connected → **Add agent** → copy th
 
 ## Default accounts
 
-Created only the first time the database is created. **Change them immediately** (Account → Change password), or set the
-`*_PASSWORD` variables in `.env` before first start.
-
-| Role | User | Password |
-|---|---|---|
-| Admin | `admin` | `Admin@12345` |
-| Technician | `tech` | `Tech@12345` |
-| Auditor | `auditor` | `Audit@12345` |
+`admin`, `tech` and `auditor` are created the first time the database is created. Set their `*_PASSWORD` variables in `.env` before the
+first start, or leave them empty: random temporary passwords are then printed once in the server log and must be changed at first login.
 
 | Capability | Admin | Technician | Auditor |
 |---|:-:|:-:|:-:|
@@ -147,11 +142,12 @@ Created only the first time the database is created. **Change them immediately**
 | `HOST` | `127.0.0.1` | Bind address. Keep it local and put nginx or a reverse proxy in front |
 | `RPC_URL` | `http://127.0.0.1:8545` | Blockchain node |
 | `CHAIN_ID` | `31337` | Chain ID |
-| `CHAIN_PRIVATE_KEY` | Hardhat test key #0 | Account that writes to the registry. **Public test key: local chain only** |
+| `CHAIN_PRIVATE_KEY` | Hardhat test key #0 | Account that writes to the registry. The default is a public test key and is refused unless `CHAIN_ID` is `31337` |
+| `TRUST_PROXY` | `loopback` | Number of reverse proxies in front, or their addresses |
 | `ORG_NAME` | Sprint Sync IV - Sri Sairam Institute of Technology | Shown in the UI and on certificates |
 | `DATA_DIR` | `data` | SQLite database location (back it up) |
 | `JWT_SECRET` | auto-generated into the DB | Session signing secret |
-| `ADMIN_PASSWORD`, `TECH_PASSWORD`, `AUDITOR_PASSWORD` | see above | Initial passwords (first run only) |
+| `ADMIN_PASSWORD`, `TECH_PASSWORD`, `AUDITOR_PASSWORD` | random | Initial passwords (first run only) |
 | `ENABLE_WEB_WIPE` | `false` | Re-enables the legacy server-side `wipe-zone/` wiping. Off by default: wiping is done by the agent |
 | `WIPE_ROOT` | `wipe-zone` | Sandbox folder for the legacy server-side wipe |
 
@@ -168,7 +164,7 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 
 | Area | Routes | Access |
 |---|---|---|
-| Health, config | `GET /api/health`, `GET /api/config` | public |
+| Health, config | `GET /api/health` (details only when signed in), `GET /api/config` | public |
 | Auth | `POST /api/auth/login` | public |
 | | `GET /api/auth/me`, `POST /api/auth/change-password` | any user |
 | Users | `GET/POST /api/users`, `PATCH /api/users/:id` | Admin |
@@ -176,7 +172,7 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 | | `POST /api/devices` | Admin, Technician |
 | | `DELETE /api/devices/:id` | Admin |
 | Certificates | `GET /api/certificates[/:id]` | any user |
-| | `POST /api/certificates/ingest` | Admin, Technician |
+| | `POST /api/certificates/ingest` (signed by an enrolled agent) | Admin, Technician |
 | Verification | `GET /api/verify/:ref`, `POST /api/verify` | **public** |
 | Stats, chain | `GET /api/stats`, `GET /api/blockchain` | any user |
 | Audit, logs | `GET /api/audit`, `/api/audit/verify`, `/api/logs` | Admin, Auditor |
@@ -191,12 +187,13 @@ The certificate format is described in [`docs/certificate_schema.json`](docs/cer
 
 ## Testing
 
-The end-to-end self-test exercises login, RBAC, wiping, anchoring, verification, tamper detection and certificate ingest.
-It uses the legacy server-side wipe, so start the server with it enabled:
+`npm test` runs the security tests (no blockchain needed). The end-to-end self-test exercises login, RBAC, wiping, anchoring, verification, tamper detection and certificate ingest.
+It uses the legacy server-side wipe, so start the server with it enabled, a new `DATA_DIR`, and `ADMIN_PASSWORD`, `TECH_PASSWORD` and
+`AUDITOR_PASSWORD` set in both terminals:
 
 ```bash
 ENABLE_WEB_WIPE=true npm start      # terminal 1 (with the chain running)
-npm test                            # terminal 2
+npm run selftest                    # terminal 2
 ```
 
 The remote wipe and agent channel are not yet covered by automated tests.
@@ -223,8 +220,10 @@ Data lives in `data/sprintsync.db` (SQLite, back it up). Configuration lives in 
   set `RPC_URL`, `CHAIN_ID` and `CHAIN_PRIVATE_KEY`.
 - The default chain key is Hardhat's publicly known test key. It is acceptable only because the chain listens on
   `127.0.0.1`. Keep port 8545 closed in your firewall or security group.
-- **HTTP only by default.** Put a domain and HTTPS (certbot) in front before using real passwords or agent tokens over
-  the internet. Agent tokens and remote-wipe codes currently travel in plain HTTP otherwise.
+- **HTTPS:** the Docker setup uses it by default. `setup.sh` starts with HTTP and prints the command that turns HTTPS on; do that before
+  using real passwords. Agents refuse plain HTTP unless told otherwise.
+- **Agent signatures** show that a certificate came from a computer holding an enrolled agent's token. An administrator of that computer
+  can read the token, so a signature is not proof against them.
 - The agents are Python scripts and need Python on each computer (3.8+ for the service agent, 3.11+ for the desktop agent).
 - "Code on computer: Off" lets an Admin start a destructive wipe with nobody approving on the machine. Use it knowingly.
 

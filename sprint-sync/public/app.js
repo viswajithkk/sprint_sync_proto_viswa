@@ -37,9 +37,14 @@ async function boot() {
   if (token) { try { me = (await api("/auth/me")).user; return enter(); } catch { token = null; } }
   if (m) { $("#pubBox input[name=ref]").value = decodeURIComponent(m[1]); $("#pubBox form").requestSubmit(); $("#check").scrollIntoView(); }
 }
+function mustChangePassword() {
+  openModal(`<div class="mh"><h3>Choose a new password</h3></div><form class="stack" data-form="newpw"><p class="mute" style="margin:0">This account uses a temporary password. Set your own to continue.</p>
+  <label>Current password<input name="current" type="password" autocomplete="current-password" required></label><label>New password (min 8)<input name="next" type="password" minlength="8" autocomplete="new-password" required></label><button class="btn">Save and continue</button></form>`);
+}
 function enter() {
   $("#site").classList.add("hidden"); $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#meName").textContent = me.name; $("#meRole").textContent = me.role;
   $("#nav").innerHTML = Object.entries(VIEWS).filter(([, v]) => v[1].includes(me.role)).map(([k, v]) => `<button class="tab" data-act="nav" data-v="${k}">${v[0]}</button>`).join("");
+  if (me.must_change) return mustChangePassword();
   show("overview");
 }
 function logout(silent) {
@@ -47,6 +52,7 @@ function logout(silent) {
   $("#app").classList.add("hidden"); $("#site").classList.remove("hidden"); window.scrollTo(0, 0); if (!silent) toast("Signed out");
 }
 async function show(v) {
+  if (me && me.must_change) return mustChangePassword();
   view = v; window.scrollTo(0, 0); clearInterval(pollT);
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   try { $("#content").innerHTML = `<div class="page">${await RENDER[v]()}</div>`; countUp(); if (v === "connected") pollT = setInterval(refreshConnected, 10000); } catch (e) { $("#content").innerHTML = `<div class="page"><div class="empty">${esc(e.message)}</div></div>`; }
@@ -102,7 +108,7 @@ const RENDER = {
     <div class="bar"><input data-filter="certrows" placeholder="Search by certificate, device, operator"></div><div class="card" style="padding:20px">${certTable(c)}</div>`;
   },
   async verify() {
-    return `${head("Check", "Verify a certificate", "Enter a certificate ID, hash, transaction hash or device ID, or upload a certificate file.")}<div class="card" style="max-width:720px" data-vbox>${verifyForms()}</div>`;
+    return `${head("Check", "Verify a certificate", "Enter a certificate ID, hash or transaction hash, or upload a certificate file.")}<div class="card" style="max-width:720px" data-vbox>${verifyForms()}</div>`;
   },
   async blockchain() {
     const b = await api("/blockchain"), st = b.status;
@@ -166,7 +172,7 @@ function netSvg(nodes) {
 
 // ---------- verify ----------
 function verifyForms() {
-  return `<form class="stack" data-form="verifyref"><label>Certificate ID, hash, transaction hash or device ID<input name="ref" required></label><button class="btn">Verify</button></form>
+  return `<form class="stack" data-form="verifyref"><label>Certificate ID, hash or transaction hash<input name="ref" required></label><button class="btn">Verify</button></form>
   <p class="mute" style="margin:26px 0 12px;font-size:14px">Or check a downloaded certificate file:</p>
   <form class="row" data-form="verifyfile" style="align-items:end"><label><input type="file" name="file" accept=".json,application/json" required></label><div><button class="btn sec">Check file</button></div></form><div class="vres" style="margin-top:26px"></div>`;
 }
@@ -174,7 +180,7 @@ function showVerify(form, d) {
   const box = form.closest("[data-vbox]").querySelector(".vres"), s = d.summary || {};
   const msg = { VALID: "Authentic. The certificate is unmodified and its fingerprint is recorded on the blockchain.", TAMPERED: "Not authentic. The content does not match its fingerprint: it has been modified.", NOT_ON_CHAIN: "Consistent, but the fingerprint is not on the blockchain registry.", CHAIN_UNAVAILABLE: "The blockchain node could not be reached. Try again shortly.", INVALID: "The certificate failed validation.", NOT_FOUND: "No certificate matches that reference." }[d.status] || "";
   box.innerHTML = `<div class="big">${esc({ VALID: "Valid", TAMPERED: "Tampered", NOT_ON_CHAIN: "Not on chain", CHAIN_UNAVAILABLE: "Chain unavailable", INVALID: "Invalid", NOT_FOUND: "Not found" }[d.status] || d.status)}</div><p class="mute" style="margin:0 0 22px">${esc(msg)}</p>
-  ${d.summary ? `<div class="kv"><div><span>Certificate</span><b class="mono">${esc(s.certificate_id)}</b></div><div><span>Device</span><b>${esc(s.device_id || "-")}</b></div><div><span>Method</span><b>${esc(s.algorithm)}</b></div><div><span>Operator</span><b>${esc(s.operator_id)}</b></div><div><span>Completed</span><b>${fmt(s.completed_at)}</b></div><div><span>Files</span><b>${esc(s.file_count)} (${size(s.total_bytes)})</b></div></div>` : ""}
+  ${d.summary ? `<div class="kv"><div><span>Certificate</span><b class="mono">${esc(s.certificate_id)}</b></div><div><span>Device</span><b>${esc(s.device_id || "-")}</b></div><div><span>Method</span><b>${esc(s.algorithm)}</b></div><div><span>Operator</span><b>${esc(s.operator_id)}</b></div>${d.chainRecord ? `<div><span>Registered by</span><b>${esc(d.chainRecord.operatorId)}</b></div>` : ""}<div><span>Completed</span><b>${fmt(s.completed_at)}</b></div><div><span>Files</span><b>${esc(s.file_count)} (${size(s.total_bytes)})</b></div></div>` : ""}
   ${d.chainRecord ? `<p class="mute" style="font-size:13px;margin-top:20px">Recorded on the blockchain ${fmt(d.chainRecord.timestamp * 1000)}. Contract <span class="mono">${esc(d.contract)}</span></p>` : ""}${d.errors && d.errors.length ? `<p class="mono" style="margin-top:14px">${d.errors.map(esc).join("<br>")}</p>` : ""}`;
 }
 
@@ -183,7 +189,7 @@ const viewCert = guard(async id => {
   const r = await api("/certificates/" + encodeURIComponent(id)), c = r.certificate, kv = (k, v) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`;
   openModal(`<div class="mh"><h3>Certificate</h3><span><button class="btn sec sm" data-act="print">Print</button> <button class="btn sec sm" data-act="dl" data-id="${esc(id)}">Download JSON</button> <button class="btn sm" data-act="closem">Close</button></span></div>
   <div id="printArea"><div class="cert"><h2>Certificate of Data Erasure</h2><div class="csub">${esc(r.organization)}</div>
-  <div class="kv">${kv("Certificate", c.certificate_id)}${kv("Completed", fmt(c.completed_at))}${kv("Device", (c.device_id || "-") + (c.device_model ? " - " + c.device_model : ""))}${kv("Serial", c.device_serial || "-")}${kv("Operator", c.operator_id)}${kv("Host", c.hostname)}${kv("Method", c.algorithm)}${kv("Files wiped", c.file_count)}${kv("Total size", size(c.total_bytes))}${kv("Verification", c.verification)}${kv("Source", r.source)}${kv("Blockchain", r.anchor_status === "anchored" ? "Recorded" : "Pending")}</div>
+  <div class="kv">${kv("Certificate", c.certificate_id)}${kv("Completed", fmt(c.completed_at))}${kv("Device", (c.device_id || "-") + (c.device_model ? " - " + c.device_model : ""))}${kv("Serial", c.device_serial || "-")}${kv("Operator", c.operator_id)}${r.submitted_by ? kv("Registered by", r.submitted_by) : ""}${kv("Host", c.hostname)}${kv("Method", c.algorithm)}${kv("Files wiped", c.file_count)}${kv("Total size", size(c.total_bytes))}${kv("Verification", c.verification)}${kv("Source", r.source)}${kv("Blockchain", r.anchor_status === "anchored" ? "Recorded" : "Pending")}</div>
   <p style="margin:26px 0 4px" class="mute">SHA-256 fingerprint</p><div class="mono">${esc(c.certificate_hash)}</div>
   <p style="margin:18px 0 4px" class="mute">Blockchain transaction${r.block_number != null ? " (block " + esc(r.block_number) + ")" : ""}</p><div class="mono">${esc(r.tx_hash || (r.anchor_status === "anchored" ? "previously recorded" : "pending"))}</div>
   <p class="mute" style="font-size:12px;margin-top:22px">Verify at ${esc(location.origin)}/#verify=${esc(c.certificate_id)}. File names and contents are never stored on the blockchain.</p></div></div>`);
@@ -223,7 +229,7 @@ const ACT = {
   toggleuser: guard(async d => { await api("/users/" + d.id, { method: "PATCH", body: { active: d.a === "1" } }); show("users"); }),
   resetpw: guard(async d => { const p = prompt("New password (min 8 characters):"); if (!p) return; await api("/users/" + d.id, { method: "PATCH", body: { password: p } }); toast("Password reset"); }),
   chkaudit: guard(async () => { const r = await api("/audit/verify"); $("#auditRes").textContent = r.ok ? `Intact: ${r.checked} entries verified.` : `Broken at entry ${r.brokenAt}.`; }),
-  chpw: guard(async () => { const cur = prompt("Current password:"); if (!cur) return; const nx = prompt("New password (min 8 characters):"); if (!nx) return; await api("/auth/change-password", { method: "POST", body: { current: cur, next: nx } }); toast("Password changed"); }),
+  chpw: guard(async () => { const cur = prompt("Current password:"); if (!cur) return; const nx = prompt("New password (min 8 characters):"); if (!nx) return; setSession(await api("/auth/change-password", { method: "POST", body: { current: cur, next: nx } })); toast("Password changed. Other sessions were signed out."); }),
   dl: guard(async d => { const r = await api("/certificates/" + encodeURIComponent(d.id)); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.certificate, null, 2)], { type: "application/json" })); a.download = `SprintSync-${d.id}.json`; a.click(); URL.revokeObjectURL(a.href); })
 };
 document.addEventListener("click", e => { if (!e.target.closest(".menu")) $("#acct").classList.add("hidden"); else if (e.target.closest(".pop button")) setTimeout(() => $("#acct").classList.add("hidden"), 0); const a = e.target.closest("[data-act]"); if (a && ACT[a.dataset.act]) { e.preventDefault(); ACT[a.dataset.act](a.dataset, a); } });
@@ -235,20 +241,23 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => { if (e.target.name === "scope" && $("#pathsBox")) $("#pathsBox").classList.toggle("hidden", e.target.value !== "folders"); if (e.target.id === "logKind") refreshLogs(); });
 let logT; function refreshLogs() { clearTimeout(logT); logT = setTimeout(guard(async () => { $("#logRows").innerHTML = logTable(await api(`/logs?kind=${encodeURIComponent($("#logKind").value)}&q=${encodeURIComponent($("#logQ").value)}`)); }), 250); }
 const readFile = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsText(f); });
+const setSession = d => { token = d.token; me = d.user; sessionStorage.setItem("ss_token", token); };
 const FORMS = {
-  login: async f => { const d = await api("/auth/login", { method: "POST", body: Object.fromEntries(new FormData(f)) }); token = d.token; me = d.user; sessionStorage.setItem("ss_token", token); f.reset(); enter(); },
+  newpw: async f => { setSession(await api("/auth/change-password", { method: "POST", body: Object.fromEntries(new FormData(f)) })); closeModal(); toast("Password changed"); show("overview"); },
+  login: async f => { const d = await api("/auth/login", { method: "POST", body: Object.fromEntries(new FormData(f)) }); setSession(d); f.reset(); enter(); },
   device: async f => { const b = Object.fromEntries(new FormData(f)); await api("/devices", { method: "POST", body: b }); closeModal(); sel.device = b.id; toast("Device added"); show("devices"); },
   remotewipe: async f => { const fd = new FormData(f), scope = fd.get("scope");
     const r = await api(`/agents/${encodeURIComponent(fd.get("agentId"))}/commands`, { method: "POST", body: { scope, method: fd.get("method"), confirmText: fd.get("confirmText"), paths: scope === "folders" ? String(fd.get("paths") || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean) : [] } });
     $("#layer .modal").innerHTML = `<div class="mh"><h3>Request sent</h3><button class="btn sm" data-act="closem">Done</button></div>${r.code ? `<p style="margin:0 0 6px">Give this code to the person at <b>${esc(r.command.hostname)}</b>. The agent will ask for it before anything is erased.</p><div class="code">${esc(r.code)}</div><p class="mute" style="margin:0">Shown only once. The request expires at ${fmt(r.command.expires_at)}.</p>` : `<p style="margin:0">This computer runs remote wipes without a code, so it starts within about 10 seconds. Follow progress in the Remote wipe requests list.</p>`}`;
     refreshConnected(); },
-  enrollcode: async f => { const r = await api("/agents/enroll-code", { method: "POST", body: { deviceId: new FormData(f).get("deviceId") || undefined } });
+  enrollcode: async f => { const r = await api("/agents/enroll-code", { method: "POST", body: { deviceId: new FormData(f).get("deviceId") || undefined } }), http = location.protocol === "http:";
     $("#layer .modal").innerHTML = `<div class="mh"><h3>Enrollment code</h3><button class="btn sm" data-act="closem">Done</button></div><div class="code">${esc(r.code)}</div><p class="mute" style="margin:0">In the agent: Server connection tab, Device enrollment, enter this code and click Enroll. Valid until ${fmt(r.expires)}${r.deviceId ? ". Linked to device " + esc(r.deviceId) : ""}.</p>
     <h3 style="margin:22px 0 8px;font-size:16px">Or install remotely (IT admins)</h3>
+    ${http ? `<p style="margin:0 0 10px;font-size:13px"><b>This website is not using HTTPS.</b> Anyone on the network path could replace the installer, which runs with full rights. Use these commands on a closed test network only.</p>` : ""}
     <p class="mute" style="margin:0 0 6px;font-size:13px">Windows, PowerShell as Administrator (click a line to select it):</p>
-    <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">$env:SS_SERVER='${esc(location.origin)}'; $env:SS_CODE='${esc(r.code)}'; iex (irm '${esc(location.origin)}/agent/install.ps1')</div>
+    <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">$env:SS_SERVER='${esc(location.origin)}'; $env:SS_CODE='${esc(r.code)}'; ${http ? "$env:SS_ALLOW_HTTP='1'; " : ""}iex (irm '${esc(location.origin)}/agent/install.ps1')</div>
     <p class="mute" style="margin:0 0 6px;font-size:13px">Linux, as root:</p>
-    <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">curl -fsSL ${esc(location.origin)}/agent/install.sh | sudo SS_SERVER=${esc(location.origin)} SS_CODE=${esc(r.code)} bash</div>
+    <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">curl -fsSL ${esc(location.origin)}/agent/install.sh | sudo SS_SERVER=${esc(location.origin)} SS_CODE=${esc(r.code)}${http ? " SS_ALLOW_HTTP=1" : ""} bash</div>
     <p class="mute" style="margin:0;font-size:13px">This installs a background service with no window. A service has no screen for a code prompt, so after the computer appears here set <b>Code on computer</b> to Off for it, or remote wipes will be declined.</p>`; refreshConnected(); },
   user: async f => { await api("/users", { method: "POST", body: Object.fromEntries(new FormData(f)) }); closeModal(); toast("User created"); show("users"); },
   verifyref: async f => { try { showVerify(f, await api("/verify/" + encodeURIComponent(new FormData(f).get("ref").trim()))); } catch (e) { if (e.data && e.data.status) showVerify(f, e.data); else throw e; } },

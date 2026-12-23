@@ -4,9 +4,8 @@ After=network.target
 
 [Service]
 User=__USER__
-WorkingDirectory=__APP_DIR__
-Environment=HARDHAT_DISABLE_TELEMETRY_PROMPT=true
-ExecStart=__NODE__ __APP_DIR__/node_modules/.bin/hardhat node --hostname 127.0.0.1
+WorkingDirectory=__APP_DIR__/chain
+ExecStart=__NODE__ __APP_DIR__/chain/node_modules/.bin/hardhat node --hostname 127.0.0.1
 Restart=always
 RestartSec=3
 

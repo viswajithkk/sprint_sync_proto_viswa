@@ -14,5 +14,3 @@
 **/*.log
 **/*.zip
 **/*.pem
-# accidental nested copy of the project
-sprint-sync/sprint-sync

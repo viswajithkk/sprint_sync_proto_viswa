@@ -1,0 +1,112 @@
+// Security regression tests. Each run starts its own server on a spare port with a temporary database and no blockchain.
+const test = require("node:test"), assert = require("node:assert/strict");
+const crypto = require("crypto"), fs = require("fs"), net = require("net"), os = require("os"), path = require("path"), { spawn } = require("child_process");
+const cert = require("../server/certificate");
+const ROOT = path.join(__dirname, ".."), sha = v => crypto.createHash("sha256").update(v).digest("hex");
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
+
+async function startServer(t, env = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-test-"))) {
+  const port = await freePort(), base = `http://127.0.0.1:${port}`;
+  const p = spawn(process.execPath, ["server/index.js"], { cwd: ROOT, env: { PATH: process.env.PATH, PORT: port, DATA_DIR: dir, WIPE_ROOT: path.join(dir, "wz"), RPC_URL: "http://127.0.0.1:1", TRUST_PROXY: "1",
+    ADMIN_PASSWORD: "", TECH_PASSWORD: "", AUDITOR_PASSWORD: "", JWT_SECRET: "", ...env } });
+  let log = ""; p.stdout.on("data", d => log += d); p.stderr.on("data", d => log += d);
+  const exited = new Promise(r => p.on("exit", r));
+  t.after(async () => { p.kill(); await exited; });
+  for (let i = 0; i < 100 && !log.includes("listening on"); i++) { if (p.exitCode !== null) break; await new Promise(r => setTimeout(r, 100)); }
+  const api = async (url, { method, body, token, ip } = {}) => {
+    const r = await fetch(base + url, { method: method || (body ? "POST" : "GET"), headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...(ip ? { "X-Forwarded-For": ip } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, data: await r.json() };
+  };
+  const raw = (url, body) => fetch(base + url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  const login = async (username, password, ip) => (await api("/api/auth/login", { body: { username, password }, ip })).data.token;
+  return { api, raw, login, dir, exitCode: () => p.exitCode, log: () => log, stop: async () => { p.kill(); await exited; } };
+}
+const PW = { ADMIN_PASSWORD: "correct-horse-1", TECH_PASSWORD: "correct-horse-2", AUDITOR_PASSWORD: "correct-horse-3" };
+function makeCert(sizes, extra = {}) {
+  const files = sizes.map(n => ({ path: "C:\\x", original_size: n, original_sha256: sha("x"), status: "verified", passes: [{ pass: 1, pattern: "00", bytes_written: n, verification: "passed", sha256_of_pass_data: n <= 4096 ? sha(Buffer.alloc(n)) : sha("wrong") }] }));
+  const c = { certificate_id: crypto.randomUUID(), operator_id: "someone-else", hostname: "PC", target: "C:\\x", target_type: "directory", file_count: files.length, total_bytes: sizes.reduce((a, b) => a + b, 0), algorithm: cert.METHODS.NIST_CLEAR_1PASS.algorithm,
+    started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:00Z", status: "SUCCESS", verification: "ALL_PASSES_VERIFIED", files, tool: { name: "test" }, ...extra };
+  c.certificate_hash = cert.hashOf(c); return c;
+}
+
+test("first start generates random passwords that must be changed", async t => {
+  const s = await startServer(t);
+  assert.equal(await s.login("admin", "Admin@12345"), undefined);
+  const temp = s.log().match(/^ {2}admin\s+(\S+)$/m)[1], token = await s.login("admin", temp);
+  assert.ok(token);
+  assert.equal((await s.api("/api/users", { token })).status, 403);
+  assert.equal((await s.api("/api/auth/change-password", { token, body: { current: temp, next: "Admin@12345" } })).status, 400);
+  const r = await s.api("/api/auth/change-password", { token, body: { current: temp, next: "a-new-password" } });
+  assert.equal((await s.api("/api/users", { token: r.data.token })).status, 200);
+});
+test("published default passwords are refused in the settings and flagged in old databases", async t => {
+  const s = await startServer(t, { ...PW, ADMIN_PASSWORD: "Admin@12345" });
+  assert.equal(s.exitCode(), 1);
+  const a = await startServer(t, PW); await a.stop();
+  const D = require("better-sqlite3"), db = new D(path.join(a.dir, "sprintsync.db"));
+  db.prepare("UPDATE users SET password_hash=? WHERE username='admin'").run(require("bcryptjs").hashSync("Admin@12345", 4));
+  db.prepare("DELETE FROM meta WHERE k='published_pw_checked'").run(); db.close();
+  const b = await startServer(t, PW, a.dir), token = await b.login("admin", "Admin@12345");
+  assert.equal((await b.api("/api/users", { token })).status, 403);
+  assert.equal((await b.api("/api/devices", { token: await b.login("tech", PW.TECH_PASSWORD) })).status, 200);
+});
+test("login limit ignores URL spelling and is separate for each visitor behind the proxy", async t => {
+  const s = await startServer(t, PW), bad = { username: "nobody", password: "x" }, urls = ["/api/auth/login", "/api/auth/Login", "/API/auth/login/", "/api/auth/login/"];
+  const codes = []; for (let i = 0; i < 21; i++) codes.push((await s.api(urls[i % 4], { body: bad, ip: "203.0.113.1" })).status);
+  assert.deepEqual(codes, [...Array(20).fill(401), 429]);
+  assert.ok(await s.login("admin", PW.ADMIN_PASSWORD, "203.0.113.2"));
+});
+test("a password change or reset ends the other sessions", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await s.login("tech", PW.TECH_PASSWORD), b = await s.login("tech", PW.TECH_PASSWORD);
+  const r = await s.api("/api/auth/change-password", { token: a, body: { current: PW.TECH_PASSWORD, next: "another-pass-1" } });
+  assert.equal((await s.api("/api/devices", { token: a })).status, 401);
+  assert.equal((await s.api("/api/devices", { token: b })).status, 401);
+  assert.equal((await s.api("/api/devices", { token: r.data.token })).status, 200);
+  await s.api("/api/users/2", { method: "PATCH", token: admin, body: { password: "another-pass-2" } });
+  assert.equal((await s.api("/api/devices", { token: r.data.token })).status, 401);
+});
+test("certificates need an enrolled agent's signature and record the signed-in user", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), tech = await s.login("tech", PW.TECH_PASSWORD), c = makeCert([1024]);
+  const code = (await s.api("/api/agents/enroll-code", { token: admin, body: {} })).data.code;
+  const agent = (await s.api("/api/agent/enroll", { body: { code, hostname: "PC" } })).data;
+  const sign = (tok, h) => crypto.createHmac("sha256", crypto.createHmac("sha256", tok).update("sprint-sync-certificate-v1").digest("hex")).update(h).digest("hex");
+  const send = extra => s.api("/api/certificates/ingest", { token: tech, body: { certificate: c, ...extra } });
+  assert.equal((await send({})).status, 403);
+  assert.equal((await send({ agentId: agent.agentId, signature: sign("guess", c.certificate_hash) })).status, 403);
+  const ok = await send({ agentId: agent.agentId, signature: sign(agent.token, c.certificate_hash) });
+  assert.equal(ok.status, 201); assert.equal(ok.data.operator_id, "tech"); assert.equal(ok.data.submitted_by, "tech");
+  await s.api("/api/agents/" + agent.agentId, { method: "DELETE", token: admin });
+  const c2 = makeCert([10]);
+  assert.equal((await s.api("/api/certificates/ingest", { token: tech, body: { certificate: c2, agentId: agent.agentId, signature: sign(agent.token, c2.certificate_hash) } })).status, 403);
+});
+test("public verification does not accept device IDs, and its limit covers all references", async t => {
+  const s = await startServer(t, PW), codes = [];
+  for (let i = 0; i < 61; i++) codes.push((await s.api("/api/verify/DEV-" + i)).status);
+  assert.deepEqual(codes, [...Array(60).fill(404), 429]);
+  const D = require("better-sqlite3"), db = new D(path.join(s.dir, "sprintsync.db")), c = makeCert([10]);
+  db.prepare("INSERT INTO certificates(id,device_id,hash,source,json,anchor_status,issued_at) VALUES(?,?,?,?,?,?,?)").run(c.certificate_id, "LAP-001", c.certificate_hash, "agent", JSON.stringify(c), "pending", c.completed_at); db.close();
+  assert.equal((await s.api("/api/verify/LAP-001", { ip: "203.0.113.9" })).status, 404);
+  assert.equal((await s.api("/api/verify/" + c.certificate_id, { ip: "203.0.113.9" })).status, 200);
+});
+test("a certificate that claims huge files cannot freeze the server", async t => {
+  const s = await startServer(t, PW), c = makeCert(Array.from({ length: 200 }, (_, i) => 256 * 1048576 - i));   // claims 50 GB
+  const check = s.api("/api/verify", { body: { certificate: c } });
+  let worst = 0; for (let i = 0; i < 20; i++) { const t0 = performance.now(); await s.api("/api/config"); worst = Math.max(worst, performance.now() - t0); await new Promise(r => setTimeout(r, 10)); }
+  const r = await check;
+  assert.equal(r.status, 200); assert.ok(r.data.digestsSkipped >= 199);
+  assert.ok(worst < 500, `another request waited ${Math.round(worst)} ms`);
+  const nested = JSON.stringify({ certificate: { ...makeCert([1]), tool: 1 } }).replace('"tool":1', '"tool":' + '{"a":'.repeat(100000) + "1" + "}".repeat(100000));
+  assert.ok((await s.raw("/api/verify", nested)).status < 500);
+  assert.equal((await s.api("/api/config")).status, 200);
+});
+test("wrong pass digests are still rejected", () => {
+  const c = makeCert([10]); c.files[0].passes[0].sha256_of_pass_data = sha("nope"); c.certificate_hash = cert.hashOf(c);
+  assert.equal(cert.validate(c).ok, false);
+  c.files[0].passes = [null]; c.certificate_hash = cert.hashOf(c);
+  assert.equal(cert.validate(c).ok, false);
+});
+test("the public health page shows only that the server is up", async t => {
+  const s = await startServer(t, PW);
+  assert.deepEqual((await s.api("/api/health")).data, { ok: true });
+  assert.ok((await s.api("/api/health", { token: await s.login("auditor", PW.AUDITOR_PASSWORD) })).data.blockchain);
+});

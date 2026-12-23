@@ -19,6 +19,7 @@ Safety model
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import queue
@@ -32,6 +33,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
@@ -40,14 +42,14 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 HEARTBEAT_SECONDS = 10
 BASE_DIR = Path(__file__).resolve().parent
 CERT_DIR = BASE_DIR / "certificates"
 CONFIG_FILE = BASE_DIR / "agent_config.json"
 SUBMISSIONS_FILE = CERT_DIR / "submissions.json"
 STATE_FILE = BASE_DIR / "agent_state.json"      # holds this computer's enrollment token (keep private)
-DEFAULT_SERVER = "http://server.example.org"
+DEFAULT_SERVER = "https://"
 CHUNK = 1024 * 1024
 
 # Method ids -> (label, algorithm string recorded in the certificate, passes). Must match the server.
@@ -339,6 +341,25 @@ class ApiError(Exception):
         self.status = status
 
 
+def server_url(url: str, allow_http: bool) -> str:
+    """Normalise the server address. Plain HTTP exposes passwords and tokens, so it needs explicit permission."""
+    url = url.strip()
+    if "://" not in url:
+        url = "https://" + url
+    p = urllib.parse.urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ApiError(0, "Enter the server address, for example https://wipe.example.org")
+    if p.scheme == "http" and not allow_http and p.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ApiError(0, "This address uses unencrypted HTTP. Use https://, or tick 'Allow unencrypted HTTP' on a closed test network.")
+    return url.rstrip("/")
+
+
+def sign_certificate(token: str, certificate_hash: str) -> str:
+    """Proves to the server that this enrolled computer issued the certificate (same derivation in server/index.js)."""
+    key = hmac.new(token.encode(), b"sprint-sync-certificate-v1", hashlib.sha256).hexdigest()
+    return hmac.new(key.encode(), certificate_hash.encode(), hashlib.sha256).hexdigest()
+
+
 class Server:
     def __init__(self):
         self.url = ""
@@ -367,19 +388,17 @@ class Server:
         except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
             raise ApiError(0, f"Cannot reach the server ({getattr(e, 'reason', e)})")
 
-    def connect(self, url, username, password):
-        self.url = url.strip().rstrip("/")
-        if not self.url.startswith(("http://", "https://")):
-            self.url = "http://" + self.url
+    def connect(self, url, username, password, allow_http=False):
+        self.url = server_url(url, allow_http)
         self.token = None
         d = self._req("POST", "/api/auth/login", {"username": username, "password": password}, auth=False)
+        if d["user"].get("must_change"):
+            raise ApiError(403, "Log in on the website first and choose your own password.")
         self.token, self.user = d["token"], d["user"]
         return self.user
 
-    def enroll(self, url, code, hostname, os_name):
-        self.url = url.strip().rstrip("/")
-        if not self.url.startswith(("http://", "https://")):
-            self.url = "http://" + self.url
+    def enroll(self, url, code, hostname, os_name, allow_http=False):
+        self.url = server_url(url, allow_http)
         return self._req("POST", "/api/agent/enroll", {"code": code, "hostname": hostname, "os": os_name, "agentVersion": APP_VERSION}, auth=False)
 
     def heartbeat(self, bearer, drives, hostname):
@@ -404,13 +423,15 @@ class Server:
         self.token = self.user = None
 
     def health(self):
-        return self._req("GET", "/api/health", auth=False, timeout=10)
+        return self._req("GET", "/api/health", timeout=10)
 
     def devices(self):
         return self._req("GET", "/api/devices")
 
-    def ingest(self, cert, device_id=None):
-        return self._req("POST", "/api/certificates/ingest", {"certificate": cert, "deviceId": device_id or None}, timeout=60)
+    def ingest(self, cert, device_id, agent):
+        return self._req("POST", "/api/certificates/ingest", {
+            "certificate": cert, "deviceId": device_id or None, "agentId": agent["agentId"],
+            "signature": sign_certificate(agent["token"], cert["certificate_hash"])}, timeout=60)
 
     def verify(self, ref):
         return self._req("GET", "/api/verify/" + urllib.request.quote(ref, safe=""), auth=False)
@@ -427,7 +448,10 @@ def load_json(path: Path, default):
 def save_json(path: Path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)      # these files can hold the secret token
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2))
     tmp.replace(path)
 
 
@@ -684,7 +708,8 @@ class App(tk.Tk):
         self.url = tk.StringVar(value=self.cfg.get("server", DEFAULT_SERVER))
         self.user = tk.StringVar(value=self.cfg.get("username", ""))
         self.pw = tk.StringVar()
-        ttk.Label(f, text="Server address", style="Card.TLabel").grid(row=0, column=0, sticky="w")
+        self.allow_http = tk.BooleanVar(value=bool(self.cfg.get("allow_http", False)))
+        ttk.Label(f, text="Server address (https://...)", style="Card.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Entry(f, textvariable=self.url).grid(row=1, column=0, sticky="ew", pady=(2, 10))
         ttk.Label(f, text="Username (Technician or Admin account)", style="Card.TLabel").grid(row=2, column=0, sticky="w")
         ttk.Entry(f, textvariable=self.user).grid(row=3, column=0, sticky="ew", pady=(2, 10))
@@ -703,6 +728,8 @@ class App(tk.Tk):
         ttk.Label(f, text="Tip: create a dedicated 'Technician' user for this agent under Users in the web app. "
                           "Connecting loads your registered devices into the Device ID list.",
                   style="Muted.TLabel", wraplength=700).grid(row=8, column=0, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(f, text="Allow unencrypted HTTP (closed test networks only: passwords and tokens can be read on the way)",
+                        variable=self.allow_http, style="Card.TCheckbutton").grid(row=9, column=0, sticky="w", pady=(10, 0))
 
         c2, f2 = self.card(t, "Device enrollment (appears in the website's Connected list)", row=1, column=0, pady=(14, 0))
         f2.columnconfigure(0, weight=1)
@@ -858,7 +885,7 @@ class App(tk.Tk):
 
     # ---------- server: connect / submit
     def save_cfg(self):
-        self.cfg.update({"server": self.url.get().strip(), "username": self.user.get().strip()})
+        self.cfg.update({"server": self.url.get().strip(), "username": self.user.get().strip(), "allow_http": bool(self.allow_http.get())})
         try:
             save_json(CONFIG_FILE, self.cfg)
         except OSError:
@@ -871,7 +898,7 @@ class App(tk.Tk):
             self.pill.config(text="Not connected - click to connect", bg="#8a5a00", fg="white")
 
     def do_connect(self):
-        url, user, pw = self.url.get(), self.user.get().strip(), self.pw.get()
+        url, user, pw, allow_http = self.url.get(), self.user.get().strip(), self.pw.get(), bool(self.allow_http.get())
         if not user or not pw:
             return messagebox.showwarning("Login", "Enter username and password.")
         self.conn_lbl.config(text="Connecting...", foreground=MUTED)
@@ -879,7 +906,7 @@ class App(tk.Tk):
 
         def work():
             try:
-                u = self.server.connect(url, user, pw)
+                u = self.server.connect(url, user, pw, allow_http)
                 devs = self.server.devices()
                 h = self.server.health()
                 self.post(self.connected, u, devs, h)
@@ -919,8 +946,13 @@ class App(tk.Tk):
         if not cert:
             return "Could not read certificate file."
         cid = cert.get("certificate_id", path.stem)
+        agent = dict(self.agent_state)
+        if not agent.get("token"):
+            return "Not uploaded: enroll this computer first (Server connection tab), then submit it from the Certificates tab."
+        if agent.get("server") != self.server.url:
+            return f"Not uploaded: this computer is enrolled on {agent.get('server')}, not on {self.server.url}."
         try:
-            r = self.server.ingest(cert, cert.get("device_id") or (self.device.get().strip().split(" ")[0] or None))
+            r = self.server.ingest(cert, cert.get("device_id") or (self.device.get().strip().split(" ")[0] or None), agent)
             self.sub[cid] = {"status": r.get("anchor_status", "submitted"), "at": utc_now(), "tx": r.get("tx_hash")}
             save_json(SUBMISSIONS_FILE, self.sub)
             return f"Registered on server - blockchain status: {r.get('anchor_status')}."
@@ -945,19 +977,23 @@ class App(tk.Tk):
         code, url = self.code.get().strip(), self.url.get().strip()
         if not code or not url:
             return messagebox.showwarning("Enrollment", "Enter the server address (above) and the enrollment code.")
+        try:
+            url, allow_http = server_url(url, bool(self.allow_http.get())), bool(self.allow_http.get())
+        except ApiError as e:
+            return self.enroll_failed(str(e))
         self.enr_lbl.config(text="Enrolling...", foreground=MUTED)
 
         def work():
             try:
-                r = Server().enroll(url, code, socket.gethostname(), f"{platform.system()} {platform.release()}")
+                r = Server().enroll(url, code, socket.gethostname(), f"{platform.system()} {platform.release()}", allow_http)
                 self.post(self.enrolled, r, url)
             except Exception as e:
                 self.post(self.enroll_failed, str(e))
         threading.Thread(target=work, daemon=True).start()
 
     def enrolled(self, r, url):
-        u = url.strip().rstrip("/")
-        self.agent_state = {"agentId": r["agentId"], "deviceId": r.get("deviceId"), "token": r["token"], "server": u if u.startswith("http") else "http://" + u}
+        self.agent_state = {"agentId": r["agentId"], "deviceId": r.get("deviceId"), "token": r["token"], "server": url}
+        self.save_cfg()
         try:
             save_json(STATE_FILE, self.agent_state)
         except OSError:

@@ -3,12 +3,13 @@ const cfg = require("./config");
 const { db, audit, verifyAudit } = require("./db");
 const { httpError, wrap, uid, now } = require("./util");
 const auth = require("./auth"), chain = require("./chain"), wiper = require("./wiper"), cert = require("./certificate");
+const { validatePublic, validateTrusted } = require("./validator");
 
 auth.seedUsers();
 db.prepare("UPDATE jobs SET status='failed', error='Interrupted by server restart', ended_at=? WHERE status IN ('queued','running')").run(now());
 
 const app = express();
-app.set("trust proxy", process.env.TRUST_PROXY || "loopback");
+app.set("trust proxy", cfg.trustProxy);
 app.disable("x-powered-by");
 app.use((req, res, next) => {
   res.set({
@@ -17,16 +18,19 @@ app.use((req, res, next) => {
   });
   next();
 });
-app.use(express.json({ limit: "8mb" }));
+// Routes that take a certificate read their own larger body, after the rate limit or the login check.
+const smallJson = express.json({ limit: "100kb" }), publicCertJson = express.json({ limit: "2mb" }), certJson = express.json({ limit: "8mb" });
+const LARGE_BODY = [/^\/api\/verify\/?$/i, /^\/api\/certificates\/ingest\/?$/i, /^\/api\/agent\/commands\/[^/]+\/certificate\/?$/i];
+app.use((req, res, next) => (LARGE_BODY.some(r => r.test(req.path)) ? next() : smallJson(req, res, next)));
 
-// ---- tiny login/verify rate limiter
+// ---- tiny rate limiter (5-minute windows). Counts by a fixed name, never by URL: /login, /Login and /login/ are one route.
 const hits = new Map();
-const limiter = (max) => (req, res, next) => {
-  const t = Date.now(), k = req.ip + req.path;
-  let h = hits.get(k); if (!h || h.reset < t) { h = { n: 0, reset: t + 300000 }; hits.set(k, h); }
-  if (++h.n > max) return next(httpError(429, "Too many requests. Try again in a few minutes."));
-  next();
-};
+function count(key, max) {
+  const t = Date.now();
+  let h = hits.get(key); if (!h || h.reset < t) { h = { n: 0, reset: t + 300000 }; hits.set(key, h); }
+  if (++h.n > max) throw httpError(429, "Too many requests. Try again in a few minutes.");
+}
+const limiter = (name, max) => (req, res, next) => { count(`${name}|${req.ip}`, max); next(); };
 setInterval(() => { const t = Date.now(); for (const [k, h] of hits) if (h.reset < t) hits.delete(k); }, 60000).unref();
 
 const A = auth.authenticate, R = auth.requireRole;
@@ -35,25 +39,31 @@ const str = (v, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : 
 
 // ================= health / config =================
 app.get("/api/health", wrap(async (req, res) => {
+  if (!auth.userFromRequest(req)) return res.json({ ok: true });
   res.json({ ok: true, version: cfg.version, time: now(), blockchain: await chain.status() });
 }));
 app.get("/api/config", (req, res) => res.json({ organization: cfg.org, version: cfg.version, methods: Object.entries(cert.METHODS).map(([id, m]) => ({ id, label: m.label })) }));
 
 // ================= auth =================
-app.post("/api/auth/login", limiter(20), wrap(async (req, res) => {
+app.post("/api/auth/login", limiter("login", 20), wrap(async (req, res) => {
   const username = str(req.body && req.body.username, 60), password = String((req.body && req.body.password) || "");
+  count(`login-user|${username.toLowerCase()}`, 100);   // guesses at one account spread over many addresses
   const u = db.prepare("SELECT * FROM users WHERE username=? AND active=1").get(username);
-  if (!u || !(await auth.compare(password, u.password_hash))) { audit({ username: username || "?", role: "-" }, "Login failed", req.ip); throw httpError(401, "Invalid username or password"); }
+  const good = await auth.compare(password, u ? u.password_hash : auth.DUMMY_HASH);
+  if (!u || !good) { audit({ username: username || "?", role: "-" }, "Login failed", req.ip); throw httpError(401, "Invalid username or password"); }
   audit(u, "Login", req.ip);
   res.json({ token: auth.sign(u), user: auth.pub(u) });
 }));
-app.get("/api/auth/me", A, (req, res) => res.json({ user: auth.pub(req.user) }));
-app.post("/api/auth/change-password", A, wrap(async (req, res) => {
+app.get("/api/auth/me", auth.authenticateAny, (req, res) => res.json({ user: auth.pub(req.user) }));
+app.post("/api/auth/change-password", auth.authenticateAny, limiter("password", 20), wrap(async (req, res) => {
   const { current, next } = req.body || {};
   if (!(await auth.compare(String(current || ""), req.user.password_hash))) throw httpError(400, "Current password is incorrect");
-  if (typeof next !== "string" || next.length < 8) throw httpError(400, "New password must be at least 8 characters");
-  db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(auth.hashPw(next), req.user.id);
-  audit(req.user, "Password changed", ""); res.json({ ok: true });
+  auth.checkNewPassword(next);
+  if (next === current) throw httpError(400, "The new password must be different from the current one");
+  db.prepare("UPDATE users SET password_hash=?, must_change=0, token_version=token_version+1 WHERE id=?").run(auth.hashPw(next), req.user.id);
+  audit(req.user, "Password changed", "all other sessions ended");
+  const u = db.prepare("SELECT * FROM users WHERE id=?").get(req.user.id);
+  res.json({ ok: true, token: auth.sign(u), user: auth.pub(u) });   // keeps this browser signed in
 }));
 
 // ================= users (admin) =================
@@ -63,7 +73,7 @@ app.post("/api/users", A, ADMIN, (req, res) => {
   if (!/^[A-Za-z0-9._-]{3,40}$/.test(username)) throw httpError(400, "Username: 3-40 chars (letters, digits . _ -)");
   if (!name) throw httpError(400, "Name is required");
   if (!auth.ROLES.includes(b.role)) throw httpError(400, "Invalid role");
-  if (typeof b.password !== "string" || b.password.length < 8) throw httpError(400, "Password must be at least 8 characters");
+  auth.checkNewPassword(b.password);
   if (db.prepare("SELECT 1 FROM users WHERE username=?").get(username)) throw httpError(409, "Username already exists");
   const r = db.prepare("INSERT INTO users(username,name,role,password_hash,created_at) VALUES(?,?,?,?,?)").run(username, name, b.role, auth.hashPw(b.password), now());
   audit(req.user, "User created", `${username} (${b.role})`);
@@ -76,9 +86,9 @@ app.patch("/api/users/:id", A, ADMIN, (req, res) => {
   const role = b.role !== undefined ? b.role : u.role, active = b.active !== undefined ? (b.active ? 1 : 0) : u.active;
   if (!auth.ROLES.includes(role)) throw httpError(400, "Invalid role");
   if (u.id === req.user.id && (!active || role !== "Admin")) throw httpError(400, "You cannot deactivate or demote your own account");
-  if (b.password !== undefined && (typeof b.password !== "string" || b.password.length < 8)) throw httpError(400, "Password must be at least 8 characters");
-  db.prepare("UPDATE users SET name=?, role=?, active=?, password_hash=? WHERE id=?")
-    .run(b.name !== undefined ? str(b.name, 80) || u.name : u.name, role, active, b.password ? auth.hashPw(b.password) : u.password_hash, u.id);
+  if (b.password !== undefined) auth.checkNewPassword(b.password);
+  db.prepare("UPDATE users SET name=?, role=?, active=?, password_hash=?, token_version=token_version+? WHERE id=?")
+    .run(b.name !== undefined ? str(b.name, 80) || u.name : u.name, role, active, b.password ? auth.hashPw(b.password) : u.password_hash, b.password ? 1 : 0, u.id);
   audit(req.user, "User updated", `${u.username}${b.password ? " (password reset)" : ""}`);
   res.json(auth.pub(db.prepare("SELECT * FROM users WHERE id=?").get(u.id)));
 });
@@ -170,7 +180,7 @@ async function execJob(id, user, dev, t, method) {
       files: r.files, tool: { name: "Sprint Sync Wipe Service", version: cfg.version }
     };
     c.certificate_hash = cert.hashOf(c);
-    const v = cert.validate(c);
+    const v = await validateTrusted(c);
     if (!v.ok) throw new Error("Self-validation failed: " + v.errors.join("; "));
     db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at) VALUES(?,?,?,?,?,?,?,?,?)")
       .run(c.certificate_id, dev.id, c.certificate_hash, c.algorithm, c.operator_id, "server", JSON.stringify(c), "pending", c.completed_at);
@@ -206,37 +216,46 @@ async function reconcile() { // heal after blockchain restarts + retry pending a
     for (const r of db.prepare("SELECT id FROM certificates WHERE anchor_status='pending' ORDER BY issued_at").all()) await anchorOne(r.id);
   } catch (e) { /* chain down; try again later */ } finally { reconciling = false; }
 }
-const pubCert = r => ({ id: r.id, device_id: r.device_id, hash: r.hash, algorithm: r.algorithm, operator_id: r.operator_id, source: r.source, anchor_status: r.anchor_status, tx_hash: r.tx_hash, block_number: r.block_number, contract_address: r.contract_address, issued_at: r.issued_at });
+const pubCert = r => ({ id: r.id, device_id: r.device_id, hash: r.hash, algorithm: r.algorithm, operator_id: r.operator_id, submitted_by: r.submitted_by, agent_id: r.agent_id, source: r.source, anchor_status: r.anchor_status, tx_hash: r.tx_hash, block_number: r.block_number, contract_address: r.contract_address, issued_at: r.issued_at });
 app.get("/api/certificates", A, (req, res) => res.json(db.prepare("SELECT * FROM certificates ORDER BY issued_at DESC LIMIT 500").all().map(pubCert)));
 app.get("/api/certificates/:id", A, (req, res) => {
   const r = db.prepare("SELECT * FROM certificates WHERE id=?").get(req.params.id);
   if (!r) throw httpError(404, "Certificate not found");
   res.json({ ...pubCert(r), certificate: JSON.parse(r.json), organization: cfg.org });
 });
-// Accept certificates produced by the Windows agent (sprint_sync_agent.py) and anchor them.
-app.post("/api/certificates/ingest", A, WRITE, wrap(async (req, res) => {
+// Accept certificates produced by the desktop agent (sprint_sync_agent.py) and anchor them. The certificate must be signed
+// by an enrolled agent, and the recorded operator is the signed-in user, not the name written in the certificate.
+function signingAgent(agentId, signature, certHash) {
+  const a = db.prepare("SELECT * FROM agents WHERE id=? AND revoked=0").get(str(agentId, 60));
+  if (!a || !a.sign_key || typeof signature !== "string" || !/^[0-9a-f]{64}$/.test(signature)) return null;
+  const want = crypto.createHmac("sha256", a.sign_key).update(certHash).digest();
+  return crypto.timingSafeEqual(want, Buffer.from(signature, "hex")) ? a : null;
+}
+app.post("/api/certificates/ingest", A, WRITE, certJson, wrap(async (req, res) => {
   const c = req.body && req.body.certificate;
-  const v = cert.validate(c);
+  const v = await validateTrusted(c);
   if (!v.ok) throw httpError(422, "Certificate rejected: " + v.errors.slice(0, 5).join("; "));
+  const agent = signingAgent(req.body.agentId, req.body.signature, c.certificate_hash);
+  if (!agent) throw httpError(403, "This certificate is not signed by an enrolled computer. Enroll the computer (Connected > Add agent), then submit it again from the agent.");
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(c.certificate_hash, c.certificate_id)) throw httpError(409, "This certificate is already registered");
   const deviceId = str(req.body.deviceId, 40) || str(c.device_id, 40) || str(c.hostname, 40);
-  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at) VALUES(?,?,?,?,?,?,?,?,?)")
-    .run(c.certificate_id, deviceId, c.certificate_hash, c.algorithm, c.operator_id, "agent", JSON.stringify(c), "pending", c.completed_at);
+  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+    .run(c.certificate_id, deviceId, c.certificate_hash, c.algorithm, req.user.username, "agent", JSON.stringify(c), "pending", c.completed_at, req.user.username, agent.id);
   const dev = db.prepare("SELECT 1 FROM devices WHERE id=?").get(deviceId);
   if (dev) db.prepare("UPDATE devices SET status='Wiped' WHERE id=?").run(deviceId);
   const ok = await anchorOne(c.certificate_id);
-  audit(req.user, "Agent certificate ingested", `${c.certificate_id} device=${deviceId} anchored=${ok}`);
+  audit(req.user, "Agent certificate ingested", `${c.certificate_id} device=${deviceId} agent=${agent.id} anchored=${ok}${c.operator_id !== req.user.username ? ` operator named in certificate="${str(c.operator_id, 60)}"` : ""}`);
   res.status(201).json(pubCert(db.prepare("SELECT * FROM certificates WHERE id=?").get(c.certificate_id)));
 }));
 
 // ================= verification (public) =================
 async function verifyCertificate(c) {
-  const v = cert.validate(c);
-  let ch; try { ch = await chain.lookup(c.certificate_hash); } catch (e) { ch = { reachable: false }; }
+  const v = await validatePublic(c);
+  let ch = { exists: false };
+  if (v.hashOk) try { ch = await chain.lookup(c.certificate_hash); } catch (e) { ch = { reachable: false }; }
   const mismatches = [];
   if (ch.exists) {
     if (c.device_id && ch.record.deviceId !== c.device_id) mismatches.push("device_id differs from blockchain record");
-    if (ch.record.operatorId !== c.operator_id) mismatches.push("operator differs from blockchain record");
     if (ch.record.algorithm !== c.algorithm) mismatches.push("algorithm differs from blockchain record");
   }
   let status;
@@ -245,17 +264,17 @@ async function verifyCertificate(c) {
   else if (!ch.exists) status = "NOT_ON_CHAIN";
   else if (!v.ok || mismatches.length) status = "INVALID";
   else status = "VALID";
-  return { status, hashMatches: v.hashOk, structureValid: v.ok, errors: [...v.errors, ...mismatches], onChain: !!ch.exists, chainRecord: ch.record || null, contract: ch.address || null, certificateHash: c.certificate_hash };
+  return { status, hashMatches: v.hashOk, structureValid: v.ok, digestsSkipped: v.digestsSkipped, errors: [...v.errors, ...mismatches], onChain: !!ch.exists, chainRecord: ch.record || null, contract: ch.address || null, certificateHash: c.certificate_hash };
 }
-app.get("/api/verify/:ref", limiter(60), wrap(async (req, res) => {
+// Public lookup needs an unguessable reference. Device IDs are guessable, so they are not accepted.
+app.get("/api/verify/:ref", limiter("verify", 60), wrap(async (req, res) => {
   const ref = str(req.params.ref, 200);
-  let r = db.prepare("SELECT * FROM certificates WHERE id=? OR hash=? OR tx_hash=?").get(ref, ref.toLowerCase(), ref);
-  if (!r) r = db.prepare("SELECT * FROM certificates WHERE device_id=? ORDER BY issued_at DESC LIMIT 1").get(ref);
+  const r = db.prepare("SELECT * FROM certificates WHERE id=? OR hash=? OR tx_hash=?").get(ref, ref.toLowerCase(), ref);
   if (!r) return res.status(404).json({ status: "NOT_FOUND", error: "No certificate matches that reference" });
   const c = JSON.parse(r.json);
   res.json({ ...(await verifyCertificate(c)), certificate: pubCert(r), summary: { certificate_id: c.certificate_id, device_id: r.device_id, algorithm: c.algorithm, operator_id: c.operator_id, completed_at: c.completed_at, file_count: c.file_count, total_bytes: c.total_bytes } });
 }));
-app.post("/api/verify", limiter(60), wrap(async (req, res) => { // verify an uploaded certificate file independently of our DB
+app.post("/api/verify", limiter("verify", 60), publicCertJson, wrap(async (req, res) => { // verify an uploaded certificate file independently of our DB
   const c = req.body && req.body.certificate;
   if (!c || typeof c !== "object") throw httpError(400, "Provide the certificate JSON in { certificate }");
   const out = await verifyCertificate(c);
@@ -279,11 +298,14 @@ app.get("/api/audit/verify", A, READ_AUDIT, (req, res) => res.json(verifyAudit()
 const ONLINE_MS = 45000, CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const sha = v => crypto.createHash("sha256").update(v).digest("hex");
 const newCode = () => { let c = ""; for (const b of crypto.randomBytes(8)) c += CODE_CHARS[b % CODE_CHARS.length]; return c.slice(0, 4) + "-" + c.slice(4); };
+// Each agent signs its certificates with a key derived from its secret token (same derivation in sprint_sync_agent.py).
+const signKey = token => crypto.createHmac("sha256", token).update("sprint-sync-certificate-v1").digest("hex");
 function agentAuth(req, res, next) {
   const h = req.headers.authorization || "";
   if (!h.startsWith("Bearer ")) return next(httpError(401, "Agent token required"));
   const a = db.prepare("SELECT * FROM agents WHERE token_hash=? AND revoked=0").get(sha(h.slice(7)));
   if (!a) return next(httpError(401, "Agent not recognised (revoked or unknown)"));
+  if (!a.sign_key) { a.sign_key = signKey(h.slice(7)); db.prepare("UPDATE agents SET sign_key=? WHERE id=?").run(a.sign_key, a.id); }   // enrolled before signing existed
   req.agent = a; next();
 }
 // Admin creates a single-use code (valid 30 min); the agent exchanges it for its own secret token.
@@ -295,7 +317,7 @@ app.post("/api/agents/enroll-code", A, ADMIN, (req, res) => {
   audit(req.user, "Agent enrollment code created", dev ? `for device ${dev}` : "no device linked");
   res.status(201).json({ code, expires: exp, deviceId: dev || null });
 });
-app.post("/api/agent/enroll", limiter(10), (req, res) => {
+app.post("/api/agent/enroll", limiter("enroll", 10), (req, res) => {
   const b = req.body || {};
   let code = str(b.code, 20).toUpperCase().replace(/[\s-]/g, ""); code = code.slice(0, 4) + "-" + code.slice(4);
   const row = db.prepare("SELECT * FROM enroll_codes WHERE code_hash=?").get(sha(code));
@@ -303,8 +325,8 @@ app.post("/api/agent/enroll", limiter(10), (req, res) => {
   const token = crypto.randomBytes(32).toString("hex"), id = uid("AGT");
   db.transaction(() => {
     if (!db.prepare("UPDATE enroll_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL").run(now(), row.code_hash).changes) throw httpError(403, "Code already used");
-    db.prepare("INSERT INTO agents(id,device_id,hostname,os,agent_version,token_hash,enrolled_at,last_ip) VALUES(?,?,?,?,?,?,?,?)")
-      .run(id, row.device_id, str(b.hostname, 80), str(b.os, 60), str(b.agentVersion, 20), sha(token), now(), req.ip);
+    db.prepare("INSERT INTO agents(id,device_id,hostname,os,agent_version,token_hash,sign_key,enrolled_at,last_ip) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(id, row.device_id, str(b.hostname, 80), str(b.os, 60), str(b.agentVersion, 20), sha(token), signKey(token), now(), req.ip);
   })();
   audit({ username: row.created_by, role: "Admin" }, "Agent enrolled", `${id} host=${str(b.hostname, 80)} device=${row.device_id || "-"}`);
   res.status(201).json({ agentId: id, token, deviceId: row.device_id });
@@ -425,15 +447,15 @@ app.post("/api/agent/commands/:id/progress", agentAuth, (req, res) => {
   if (c.status === "running") db.prepare("UPDATE commands SET progress=?, message=?, updated_at=? WHERE id=?").run(Math.min(100, Math.max(0, Number(b.percent) || 0)), str(b.message, 200), now(), c.id);
   res.json({ ok: true });
 });
-app.post("/api/agent/commands/:id/certificate", agentAuth, wrap(async (req, res) => {
+app.post("/api/agent/commands/:id/certificate", agentAuth, certJson, wrap(async (req, res) => {
   const c = ownCmd(req);
   if (c.status !== "running") throw httpError(409, "Request is not running");
-  const k = req.body && req.body.certificate, v = cert.validate(k);
+  const k = req.body && req.body.certificate, v = await validateTrusted(k);
   if (!v.ok) throw httpError(422, "Certificate rejected: " + v.errors.slice(0, 3).join("; "));
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(k.certificate_hash, k.certificate_id)) throw httpError(409, "Already registered");
   const dev = req.agent.device_id || str(req.agent.hostname, 40) || req.agent.id;
-  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at) VALUES(?,?,?,?,?,?,?,?,?)")
-    .run(k.certificate_id, dev, k.certificate_hash, k.algorithm, k.operator_id, "remote", JSON.stringify(k), "pending", k.completed_at);
+  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+    .run(k.certificate_id, dev, k.certificate_hash, k.algorithm, `${c.requested_by} (remote)`, "remote", JSON.stringify(k), "pending", k.completed_at, c.requested_by, req.agent.id);
   if (req.agent.device_id) db.prepare("UPDATE devices SET status='Wiped' WHERE id=?").run(req.agent.device_id);
   const ok = await anchorOne(k.certificate_id);
   db.prepare("UPDATE commands SET certificate_ids=?, updated_at=? WHERE id=?").run(JSON.stringify([...JSON.parse(c.certificate_ids), k.certificate_id]), now(), c.id);

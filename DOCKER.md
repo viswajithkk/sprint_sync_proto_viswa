@@ -1,41 +1,30 @@
 # Running Sprint Sync with Docker
 
-One command starts three containers: **api** (web UI + REST API), **hardhat** (the local blockchain) and **proxy** (nginx, the only thing exposed).
+One command starts three containers: **api** (web UI + REST API), **hardhat** (the local blockchain) and **proxy** (Caddy with HTTPS, the only thing exposed).
 Your data (users, devices, certificates, audit log) lives in the `data` volume, so you can rebuild and update the image without losing it.
 
 ```
- browser / agents ──HTTP──> proxy :80 ──> api :3000 ──> hardhat :8545      (only the proxy publishes a port)
+ browser / agents ──HTTPS──> proxy :443──> api :3000 ──> hardhat :8545      (only the proxy publishes a port)
                                             └── /data  (volume)
 ```
 
 > Layout assumed by the `Dockerfile`: the repo root contains `sprint-sync/` (server) and `sprint-sync-agent/`.
 > If yours differs, change the `COPY` lines at the top of the `Dockerfile`.
 
-## 0. One-time: apply the update to your code
-
-From the repo root (unzip the update package here first):
-
-```bash
-python apply_update.py --check     # shows what it would change
-python apply_update.py             # applies it (safe to run twice)
-```
-
-It makes five small edits (trust-proxy setting, `/agent` downloads, install commands in the Add-agent dialog,
-corrected on-chain wording, `setup.sh` self-test). Then commit.
-
 ## 1. Laptop (Windows / macOS / Linux with Docker Desktop or Docker Engine)
 
 ```bash
-cp docker.env.example .env        # edit: set the three passwords; HTTP_PORT=8080 if port 80 is busy
+cp docker.env.example .env        # edit: SITE_ADDRESS, passwords, ports
 docker compose up -d --build      # first build takes a few minutes
 docker compose ps                 # all three should be "healthy"/"running"
 ```
 
-Open `http://localhost:8080/` (or your `HTTP_PORT`). Log in as `admin` with the password you set.
+Open `https://localhost/` (accept the certificate warning, which appears only for `localhost`). Log in as `admin` with the password you set,
+or with the temporary one from `docker compose logs api`.
 
 ```bash
 docker compose logs -f api        # watch the server
-curl http://localhost:8080/api/health   # "blockchain":{"reachable":true,...}
+curl -k https://localhost/api/health    # {"ok":true}
 ```
 
 Docker Desktop hides client IPs behind its own gateway, so all browsers share one login rate limit while testing. That does not happen on a Linux server.
@@ -43,7 +32,7 @@ Docker Desktop hides client IPs behind its own gateway, so all browsers share on
 ## 2. AWS (Ubuntu 22.04/24.04 EC2)
 
 1. Launch an instance with **2 GB RAM or more** (t3.small). Give it an **Elastic IP**.
-2. Security group, inbound: **80** (or 443 later) from the networks that need the website and the agents; **22** from your IP only.
+2. Security group, inbound: **443** and **80** (80 is needed to obtain the certificate) from the networks that need the website and the agents; **22** from your IP only.
    Never open 3000 or 8545: they are not published anyway.
 3. Install Docker and get the code:
    ```bash
@@ -52,19 +41,20 @@ Docker Desktop hides client IPs behind its own gateway, so all browsers share on
    cp docker.env.example .env && nano .env
    docker compose up -d --build
    ```
-4. Open `http://<elastic-ip>/`.
+4. Point a domain at the Elastic IP, set `SITE_ADDRESS=<your domain>` in `.env`, and open `https://<your domain>/`.
 
 Small instance (1 GB) runs out of memory while building? Build on your laptop and ship the image instead:
 
 ```bash
-docker build -t sprint-sync:local .                                     # on the laptop
-docker save sprint-sync:local | gzip | ssh ubuntu@<ip> 'gunzip | docker load'
+docker compose build                                                    # on the laptop
+docker save sprint-sync:local sprint-sync-chain:local | gzip | ssh ubuntu@<ip> 'gunzip | docker load'
 ssh ubuntu@<ip> 'cd sprint_sync_proto_viswa && docker compose up -d --no-build'
 ```
 
 ## 3. Virtual machines as the computers to be wiped
 
-The VM must be able to reach the server's address (use the laptop's LAN IP or the AWS Elastic IP, **not** `localhost`).
+The VM must be able to reach the server's address (**not** `localhost`). For a closed test network without a domain, set
+`SITE_ADDRESS=http://<LAN IP>`; the install commands shown on the website then include `SS_ALLOW_HTTP=1`.
 On a Windows host, allow Docker through the firewall when asked. Use bridged networking, or NAT with the host's IP.
 
 1. On the website (Admin): **Connected → Add agent**. Optionally link a registered device (its serial is what you type to confirm a wipe).
@@ -72,11 +62,11 @@ On a Windows host, allow Docker through the firewall when asked. Use bridged net
 
 **Linux VM** (root; needs `python3` 3.8+ and `curl`):
 ```bash
-curl -fsSL http://SERVER/agent/install.sh | sudo SS_SERVER=http://SERVER SS_CODE=ABCD-EFGH bash
+curl -fsSL https://SERVER/agent/install.sh | sudo SS_SERVER=https://SERVER SS_CODE=ABCD-EFGH bash
 ```
 **Windows VM** (PowerShell **as Administrator**; installs Python via winget if missing):
 ```powershell
-$env:SS_SERVER='http://SERVER'; $env:SS_CODE='ABCD-EFGH'; iex (irm 'http://SERVER/agent/install.ps1')
+$env:SS_SERVER='https://SERVER'; $env:SS_CODE='ABCD-EFGH'; iex (irm 'https://SERVER/agent/install.ps1')
 ```
 
 The installer enrolls the computer and starts a background service (systemd on Linux, a SYSTEM scheduled task on Windows). The computer appears **Online** under Connected within about 10 seconds.
@@ -91,7 +81,7 @@ Use either the service or the GUI agent on a computer, not both.
 
 ## 4. Test checklist
 
-1. `docker compose ps` shows hardhat, api, proxy up; `/api/health` says blockchain reachable.
+1. `docker compose ps` shows hardhat, api, proxy up; the Blockchain tab shows the node online.
 2. Log in, change the passwords (Account → Change password). Register a device with a serial.
 3. Add agent → run the command on a VM → it shows **Online**.
 4. On the VM create `C:\wipetest` (Windows) or `/srv/wipetest` (Linux) with a few files.
@@ -108,8 +98,8 @@ Not supported: **All data drives** on Linux (Windows only; the server returns a 
 
 ```bash
 # new version
-git pull && docker build -t sprint-sync:1.0.1 . && sed -i 's/^SS_IMAGE=.*/SS_IMAGE=sprint-sync:1.0.1/' .env
-docker compose up -d                 # replaces api/hardhat; the data volume is kept
+# set new version tags for SS_IMAGE and SS_CHAIN_IMAGE in .env, then:
+git pull && docker compose up -d --build   # the data volume is kept
 # roll back: set SS_IMAGE back to the previous tag and run `docker compose up -d` again
 ```
 
@@ -127,15 +117,16 @@ Initial passwords are applied only when the database is first created. To start 
 ## 6. Publishing the image (when you are ready)
 
 ```bash
-docker tag sprint-sync:1.0.0 ghcr.io/<your-github-user>/sprint-sync:1.0.0
+docker build -t ghcr.io/<your-github-user>/sprint-sync:1.0.0 .
+docker build --target chain -t ghcr.io/<your-github-user>/sprint-sync-chain:1.0.0 .
 echo $GITHUB_TOKEN | docker login ghcr.io -u <your-github-user> --password-stdin
 docker push ghcr.io/<your-github-user>/sprint-sync:1.0.0
+docker push ghcr.io/<your-github-user>/sprint-sync-chain:1.0.0
 ```
-Others then set `SS_IMAGE=ghcr.io/<you>/sprint-sync:1.0.0` in `.env` and run `docker compose pull && docker compose up -d --no-build`.
+Others then set `SS_IMAGE` and `SS_CHAIN_IMAGE` to those names in `.env` and run `docker compose pull && docker compose up -d --no-build`.
 
 ## 7. Known limits
 
-- **HTTP only.** Passwords and agent tokens cross the network in clear text. Put HTTPS in front (Caddy, Traefik, or an AWS load balancer with a certificate) before any use beyond a closed test network; agents accept `https://` URLs.
+- **`http://` site addresses** send passwords and agent tokens in clear text. Use them on a closed test network only.
 - **The blockchain is a dev chain** that resets when the `hardhat` container is recreated. The API detects this and re-anchors everything, but on-chain timestamps restart. It is demo-grade tamper evidence.
-- The Windows desktop agent still has a hard-coded default server address (`DEFAULT_SERVER` in `sprint_sync_agent.py`). Change it, or type the address in the agent.
 - The Windows installer (`install.ps1`) and the Windows service behaviour could not be run where this was prepared. Test it on a Windows VM first.

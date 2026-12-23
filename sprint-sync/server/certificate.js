@@ -23,11 +23,18 @@ function patternHash(byte, size) {
 const HEX64 = /^[0-9a-f]{64}$/;
 const REQUIRED = ["certificate_id", "operator_id", "hostname", "target", "target_type", "file_count", "total_bytes", "algorithm", "started_at", "completed_at", "status", "verification", "files", "tool", "certificate_hash"];
 
-function validate(c) {
-  const errors = []; let hashOk = false;
-  if (!c || typeof c !== "object" || Array.isArray(c)) return { ok: false, hashOk, errors: ["Certificate must be a JSON object"] };
+// maxHashBytes caps the total work of one call: the sizes come from the certificate, so they cannot be trusted.
+// Pass digests beyond the cap are not recomputed; `digestsSkipped` says how many.
+function validate(c, { maxHashBytes = Infinity } = {}) {
+  const errors = [], known = new Map(); let hashOk = false, budget = maxHashBytes, digestsSkipped = 0;
+  if (!c || typeof c !== "object" || Array.isArray(c)) return { ok: false, hashOk, digestsSkipped, errors: ["Certificate must be a JSON object"] };
   for (const k of REQUIRED) if (c[k] === undefined || c[k] === null || c[k] === "") errors.push(`Missing field: ${k}`);
-  if (errors.length) return { ok: false, hashOk, errors };
+  if (errors.length) return { ok: false, hashOk, digestsSkipped, errors };
+  const expected = (byte, size) => {
+    const k = byte + ":" + size;
+    if (!known.has(k)) { if (size > budget) return null; budget -= size; known.set(k, patternHash(byte, size)); }
+    return known.get(k);
+  };
   if (typeof c.certificate_hash !== "string" || !HEX64.test(c.certificate_hash)) errors.push("certificate_hash must be 64 hex chars");
   else if (hashOf(c) !== c.certificate_hash) errors.push("Certificate content does not match its certificate_hash (modified?)");
   else hashOk = true;
@@ -39,7 +46,7 @@ function validate(c) {
   else {
     if (c.file_count !== c.files.length) errors.push("file_count does not match files length");
     let sum = 0;
-    c.files.slice(0, 20000).forEach((f, i) => {
+    c.files.forEach((f, i) => {
       const t = `files[${i}]`;
       if (!f || typeof f.path !== "string" || !Number.isInteger(f.original_size) || f.original_size < 0) return errors.push(`${t}: bad path/size`);
       sum += f.original_size;
@@ -49,17 +56,21 @@ function validate(c) {
       if (f.original_size === 0) { if (f.passes.length) errors.push(`${t}: empty file must have no passes`); return; }
       if (m && f.passes.length !== m.patterns.length) return errors.push(`${t}: expected ${m.patterns.length} passes`);
       f.passes.forEach((p, j) => {
+        if (!p || typeof p !== "object") return errors.push(`${t}: pass ${j + 1} is not an object`);
         if (p.pass !== j + 1) errors.push(`${t}: pass order wrong`);
         if (m && p.pattern !== m.patterns[j]) errors.push(`${t}: pass ${j + 1} pattern should be ${m.patterns[j]}`);
         if (p.bytes_written !== f.original_size) errors.push(`${t}: pass ${j + 1} bytes_written mismatch`);
         if (p.verification !== "passed") errors.push(`${t}: pass ${j + 1} not verified`);
         if (!HEX64.test(p.sha256_of_pass_data || "")) errors.push(`${t}: pass ${j + 1} bad digest`);
-        else if ((p.pattern === "00" || p.pattern === "FF") && f.original_size <= 256 * 1048576 &&
-                 p.sha256_of_pass_data !== patternHash(p.pattern === "00" ? 0 : 255, f.original_size)) errors.push(`${t}: pass ${j + 1} digest does not match ${p.pattern} pattern`);
+        else if ((p.pattern === "00" || p.pattern === "FF") && f.original_size <= 256 * 1048576) {
+          const want = expected(p.pattern === "00" ? 0 : 255, f.original_size);
+          if (want === null) digestsSkipped++;
+          else if (p.sha256_of_pass_data !== want) errors.push(`${t}: pass ${j + 1} digest does not match ${p.pattern} pattern`);
+        }
       });
     });
     if (c.total_bytes !== sum) errors.push("total_bytes does not match sum of files");
   }
-  return { ok: errors.length === 0, hashOk, errors: errors.slice(0, 25) };
+  return { ok: errors.length === 0, hashOk, digestsSkipped, errors: errors.slice(0, 25) };
 }
 module.exports = { METHODS, byAlgorithm, canonical, hashOf, validate };
