@@ -45,7 +45,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, ttk
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.7.1"
 HEARTBEAT_SECONDS = 10
 FROZEN = bool(getattr(sys, "frozen", False))                              # True in the installed Windows app
 APP_DIR = Path(sys.executable if FROZEN else __file__).resolve().parent   # the program itself
@@ -1168,7 +1168,7 @@ class App(tk.Tk):
                 self.button(f, "Erase more", self.reset_scan, "Main").pack()
                 self.server_btn = self.button(f, "View on server", lambda: webbrowser.open(self.cert_url))
                 self.server_btn.pack(pady=(px(6), 0))
-                self.button(f, "Open certificate folder", lambda: self.open_path(CERT_DIR)).pack()
+                self.button(f, "View certificate", self.show_certificate).pack()
             else:
                 self.problem = text
                 self.button(f, "Back", self.reset_scan, "Main").pack()
@@ -1415,6 +1415,7 @@ class App(tk.Tk):
         self.target.set("")
         n = cert["file_count"]
         self.result.config(text=f"{n} {'file' if n == 1 else 'files'}, {human(cert['total_bytes'])}, overwritten and checked.\n{msg or 'Certificate saved on this computer.'}")
+        self.cert_item = str(path)
         self.cert_url = f"{self.server.url}/#verify={cert['certificate_id']}"
         self.server_btn.config(state="normal" if self.server.token else "disabled")
         self.show_result("done")
@@ -1424,6 +1425,13 @@ class App(tk.Tk):
         self.finish_ui()
         self.problem.config(text=msg)
         self.show_result("fail")
+
+    def show_certificate(self):
+        """Opens the Certificates page with the certificate of this wipe selected."""
+        self.nb.select(self.tab_certs)
+        if self.ctree.exists(self.cert_item):
+            self.ctree.selection_set(self.cert_item)
+            self.ctree.see(self.cert_item)
 
     def show_result(self, stage):
         self.show_stage(stage)
