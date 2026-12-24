@@ -173,7 +173,7 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 | | `GET /api/auth/me`, `POST /api/auth/change-password` | any user |
 | Users | `GET/POST /api/users`, `PATCH /api/users/:id` | Admin |
 | Devices | `GET /api/devices[/:id]` | any user |
-| | `POST /api/devices` | Admin, Technician |
+| | `POST /api/devices` | Admin |
 | | `DELETE /api/devices/:id` | Admin |
 | Certificates | `GET /api/certificates[/:id]` | any user |
 | | `POST /api/certificates/ingest` (signed by an enrolled agent, with a sign-in from that computer) | Admin, Technician |
