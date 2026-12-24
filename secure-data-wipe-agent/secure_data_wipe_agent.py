@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
@@ -460,7 +461,7 @@ class Server:
             if e.code == 401 and auth and self.token and not bearer:
                 msg = "Your sign-in has ended. Sign in again."
             raise ApiError(e.code, msg)
-        except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:   # also a cut-off reply, or a login page of the network instead of JSON
             raise ApiError(0, f"Cannot reach the server ({getattr(e, 'reason', e)})")
 
     def sign_in(self, agent, username, password):

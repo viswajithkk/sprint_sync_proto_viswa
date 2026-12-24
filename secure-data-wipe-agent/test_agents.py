@@ -2,6 +2,7 @@
 Only for a throwaway server. It wipes sample files that it creates itself in a temporary folder.
     BASE=http://127.0.0.1:3000 ADMIN_PASSWORD=... TECH_PASSWORD=... python3 test_agents.py        (Linux without a screen: xvfb-run -a python3 ...)
 """
+import http.server
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -154,6 +156,30 @@ class Engine(unittest.TestCase):
     def command(self, srv, folder):
         info = {"scope": "folders", "paths": [str(folder)], "method": "DOD_3PASS", "requestedBy": "admin"}
         self.service.execute_command(srv, "token", "CMD-1", info, "D", self.service.threading.Event())
+
+    def test_a_garbled_reply_is_a_network_error(self):
+        class Garbled(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "500" if self.path.endswith("cut") else "7")
+                self.end_headers()
+                self.wfile.write(b"<html/>")
+
+            def log_message(self, *a):
+                pass
+        web_server = http.server.HTTPServer(("127.0.0.1", 0), Garbled)
+        threading.Thread(target=web_server.serve_forever, daemon=True).start()
+        try:
+            desktop = self.desktop.Server()
+            desktop.url = "http://127.0.0.1:%d" % web_server.server_port
+            for name, module, srv in (("desktop", self.desktop, desktop), ("service", self.service, self.service.Server(desktop.url, True))):
+                for path in ("/html", "/cut"):
+                    with self.subTest(name + path), self.assertRaises(module.ApiError) as caught:
+                        srv._req("GET", path)
+                    self.assertEqual(caught.exception.status, 0)
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
 
     def test_nothing_wiped_is_a_failure(self):
         srv = mock.Mock()

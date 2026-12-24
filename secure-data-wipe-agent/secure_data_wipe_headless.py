@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import logging
 import logging.handlers
@@ -478,7 +479,7 @@ class Server:
             except Exception:
                 msg = "HTTP %d" % e.code
             raise ApiError(e.code, msg)
-        except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:   # also a cut-off reply, or a login page of the network instead of JSON
             raise ApiError(0, "Cannot reach the server (%s)" % getattr(e, "reason", e))
 
     def enroll(self, code, hostname, os_name):
