@@ -319,6 +319,14 @@ class Agents(unittest.TestCase):
             until(lambda: not path.exists(), "automatic upload", tick=tick)
             self.assertEqual(web("/verify/" + cert["certificate_id"])["status"], "VALID")
 
+            folder = sample("desk-old")                      # uploaded before this computer was enrolled as another device
+            path, cert = agent.run_wipe(str(folder), "tech", "OLD-1", "DOD_3PASS", 2, lambda *a: None, lambda *a: None, agent.threading.Event())
+            self.assertIn("Upload failed", app.submit_one(path, cert))
+            self.assertTrue(path.exists(), "the server does not have it, so the file must stay")
+            with mock.patch.object(agent.Server, "has", return_value=True):
+                self.assertIn("Registered", app.submit_one(path, cert))
+            self.assertFalse(path.exists())
+
             folder = sample("desk-remote")                    # remote wipe: a wrong code first, then the right one
             cid, code = request_wipe(agent_id, "DESK-1", folder)
             answers = ["000-000" if code != "000-000" else "111-111", code]

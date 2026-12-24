@@ -376,7 +376,7 @@ def upload(srv, token, path, cert=None):
         elif not srv.has(cert):                         # saved by an older version, which did not note the request
             raise ApiError(422, "The certificate has no request ID")
     except ApiError as e:
-        if e.status != 409 or not srv.has(cert):
+        if e.status not in REFUSED or not srv.has(cert):     # it may have it already, for example from an earlier enrollment
             raise
     try:
         path.unlink()

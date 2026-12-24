@@ -1639,8 +1639,9 @@ class App(tk.Tk):
                 else:
                     status = self.server.ingest(cert, cert.get("device_id") or agent.get("deviceId"), agent).get("anchor_status", "registered")
             except ApiError as e:
-                if e.status != 409 or not srv.has(cert):
-                    if e.status in (400, 403, 404, 409, 413, 422):
+                refused = e.status in (400, 403, 404, 409, 413, 422)
+                if not refused or not srv.has(cert):     # it may have it already, for example from an earlier enrollment
+                    if refused:
                         self.refused.add(path)
                     return f"Upload failed: {e}"
                 status = self.sub.get(cert["certificate_id"], {}).get("status", "registered")
