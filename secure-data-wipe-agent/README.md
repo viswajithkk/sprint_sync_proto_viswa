@@ -14,7 +14,7 @@ To update, install the newer version over the old one.
 
 ## Where it keeps its files
 Windows: `%LOCALAPPDATA%\SecureDataWipe`. Linux: `~/.local/share/secure-data-wipe`. Updates keep everything. Uninstalling deletes the enrollment
-token and settings but keeps `certificates/`, your proof of erasure. Also **Revoke** the computer on the website after uninstalling.
+token and settings. Only certificates that are not uploaded yet stay in `certificates/`, because they are the only proof of those wipes. Also **Revoke** the computer on the website after uninstalling.
 
 ## Build the installers
 `installer/windows/build.ps1` and `installer/linux/build-deb.sh` write them to `dist/`. GitHub Actions builds and tests both.
@@ -29,7 +29,9 @@ token and settings but keeps `certificates/`, your proof of erasure. Also **Revo
   an Admin can also Revoke it on the website, after which the agent stops and asks for a new code.
 * **Erase**: choose a folder or file. The app scans it (dry run) and shows what is inside. Type the phrase shown -> Erase -> confirm.
   The dots of the circle go out as the files are erased.
-* **Certificates**: upload certificates, verify, open folder. **Activity** shows the log. The computer must be enrolled first: each certificate is signed
+* **Certificates**: a certificate file stays on this computer only until the server has it. The app uploads waiting certificates by itself while you
+  are signed in (unless "Upload the certificate" is off), then deletes the file. The page keeps a short list (target, date, size) so you can still verify them.
+  Download the full certificate from the website. **Activity** shows the log. The computer must be enrolled first: each certificate is signed
   with its secret token, and the server refuses unsigned ones.
 
 The app starts light or dark like Windows. The button at the bottom right changes it and remembers your choice. The circle stands still if
@@ -48,5 +50,6 @@ Both agents refuse unencrypted `http://` servers. For a closed test network, tic
 `SDW_ALLOW_HTTP=1` with the installers and `--allow-http` with `secure_data_wipe_headless.py enroll`.
 
 ## Safety and limits
-Refuses drive roots, Windows / Program Files / ProgramData, your whole user-profile folder, this agent's folder, and targets with
+Before anything is overwritten, the app checks every file. If one is in use, cannot be changed, or also has a name in another place (a hard link),
+it refuses the whole target and erases nothing. Refuses drive roots, Windows / Program Files / ProgramData, your whole user-profile folder, this agent's folder, and targets with
 links/junctions. Files are deleted only after ALL files are overwritten and verified. Overwriting is not guaranteed physical erasure on SSD/NVMe.

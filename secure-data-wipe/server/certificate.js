@@ -73,4 +73,19 @@ function validate(c, { maxHashBytes = Infinity } = {}) {
   }
   return { ok: errors.length === 0, hashOk, digestsSkipped, errors: errors.slice(0, 25) };
 }
-module.exports = { METHODS, byAlgorithm, canonical, hashOf, validate };
+// Extra checks for a certificate that the server is about to store. Kept apart from validate(), so older certificates still verify.
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/;
+function timeOf(v) {   // milliseconds, or NaN for anything that is not a real date (such as 30 February)
+  if (typeof v !== "string" || !TIME.test(v)) return NaN;
+  const d = new Date(v.slice(0, 19) + "Z"); return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 19) === v.slice(0, 19) ? d.getTime() : NaN;
+}
+function checkNew(c) {
+  const errors = [], start = timeOf(c.started_at), end = timeOf(c.completed_at);
+  if (typeof c.certificate_id !== "string" || !UUID.test(c.certificate_id)) errors.push("certificate_id is not a valid ID");
+  for (const [k, max] of [["operator_id", 200], ["hostname", 255], ["target", 33000], ["target_type", 20]]) if (typeof c[k] !== "string" || c[k].length > max) errors.push(`${k} is not valid`);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) errors.push("started_at and completed_at must be real dates");
+  else if (end < start) errors.push("completed_at is before started_at");
+  else if (start < Date.UTC(2020, 0, 1) || end > Date.now() + 86400000) errors.push("The date of the wipe is not possible. Check the clock of the computer");   // one day of tolerance
+  return errors;
+}
+module.exports = { checkNew, METHODS, byAlgorithm, canonical, hashOf, validate };

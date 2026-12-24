@@ -247,15 +247,20 @@ function signingAgent(agentId, signature, certHash) {
   const want = crypto.createHmac("sha256", a.sign_key).update(certHash).digest();
   return crypto.timingSafeEqual(want, Buffer.from(signature, "hex")) ? a : null;
 }
+const sameDevice = (own, claimed) => { if (claimed !== undefined && claimed !== null && claimed !== "" && claimed !== own) throw httpError(403, `This certificate is for device ${str(claimed, 40) || "?"}, but this computer is enrolled as ${own}`); };
+const storable = c => { const e = cert.checkNew(c); if (e.length) throw httpError(422, "Certificate rejected: " + e.join("; ")); };
 app.post("/api/certificates/ingest", A, WRITE, certJson, wrap(async (req, res) => {
   const c = req.body && req.body.certificate;
   const v = await validateTrusted(c);
   if (!v.ok) throw httpError(422, "Certificate rejected: " + v.errors.slice(0, 5).join("; "));
+  storable(c);
   const agent = signingAgent(req.body.agentId, req.body.signature, c.certificate_hash);
   if (!agent) throw httpError(403, "This certificate is not signed by an enrolled computer. Add the device on the website, enroll this computer with its code, then submit it again from the app.");
   if (req.user.app_agent !== agent.id) throw httpError(403, "Sign in in the app on the enrolled computer to upload its certificates.");
+  if (!agent.device_id) throw httpError(403, "This computer is not linked to a device. Enroll it again with a new code.");
+  const deviceId = agent.device_id;   // the enrollment decides, never the certificate or the request
+  sameDevice(deviceId, req.body.deviceId); sameDevice(deviceId, c.device_id);
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(c.certificate_hash, c.certificate_id)) throw httpError(409, "This certificate is already registered");
-  const deviceId = str(req.body.deviceId, 40) || str(c.device_id, 40) || str(c.hostname, 40);
   db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
     .run(c.certificate_id, deviceId, c.certificate_hash, c.algorithm, req.user.username, "agent", JSON.stringify(c), "pending", c.completed_at, req.user.username, agent.id);
   const dev = db.prepare("SELECT 1 FROM devices WHERE id=?").get(deviceId);
@@ -393,6 +398,8 @@ app.post("/api/agent/heartbeat", agentAuth, (req, res) => {
   db.prepare("UPDATE agents SET last_seen=?, drives=?, hostname=COALESCE(NULLIF(?,''),hostname), agent_version=COALESCE(NULLIF(?,''),agent_version), last_ip=? WHERE id=?")
     .run(now(), JSON.stringify(drives), str(b.hostname, 80), str(b.agentVersion, 20), req.ip, req.agent.id);
   if (str(b.agentVersion, 20)) { req.agent.service = isService(b.agentVersion); db.prepare("UPDATE agents SET service=? WHERE id=?").run(req.agent.service, req.agent.id); }
+  // The agent names the wipe it is working on. Reading a very large file gives no progress for a long time, but the wipe is alive.
+  if (str(b.running, 60)) db.prepare("UPDATE commands SET updated_at=? WHERE id=? AND agent_id=? AND status='running'").run(now(), str(b.running, 60), req.agent.id);
   if (!canWork(req.agent)) throw httpError(403, NEED_LOGIN);
   sweepCommands();
   const c = db.prepare("SELECT * FROM commands WHERE agent_id=? AND status IN ('pending','awaiting_code','accepted') ORDER BY created_at LIMIT 1").get(req.agent.id);
@@ -416,6 +423,7 @@ app.delete("/api/agents/:id", A, ADMIN, (req, res) => {
 });
 
 // ================= remote wipe commands (Admin requests; the agent accepts on the computer) =================
+const LOST = "Lost contact with the agent while running";
 const COMMAND_TTL_MS = 15 * 60000, ACTIVE = ["pending", "awaiting_code", "accepted", "running"];
 const cmdPub = c => ({ id: c.id, agent_id: c.agent_id, hostname: c.hostname, scope: c.scope, paths: JSON.parse(c.paths), method: c.method, status: c.status, require_code: !!c.require_code,
   requested_by: c.requested_by, created_at: c.created_at, expires_at: c.expires_at, finished_at: c.finished_at, progress: c.progress, message: c.message,
@@ -427,7 +435,7 @@ function sweepCommands() {
     audit({ username: c.requested_by, role: "Admin" }, "Remote wipe expired", c.id);
   }
   for (const c of db.prepare("SELECT id,requested_by FROM commands WHERE status='running' AND updated_at < ?").all(stale)) {
-    db.prepare("UPDATE commands SET status='failed', finished_at=?, updated_at=?, message='Lost contact with the agent while running' WHERE id=?").run(t, t, c.id);
+    db.prepare("UPDATE commands SET status='failed', finished_at=?, updated_at=?, message=? WHERE id=?").run(t, t, LOST, c.id);
     audit({ username: c.requested_by, role: "Admin" }, "Remote wipe FAILED", `${c.id}: lost contact with the agent`);
   }
 }
@@ -509,22 +517,25 @@ app.post("/api/agent/commands/:id/progress", agentAuth, (req, res) => {
   res.json({ ok: true });
 });
 app.post("/api/agent/commands/:id/certificate", agentAuth, certJson, wrap(async (req, res) => {
-  const c = ownCmd(req);
-  if (c.status !== "running") throw httpError(409, "Request is not running");
+  // Also after the request has ended, and after the same device was enrolled again: a late certificate is still the proof of that wipe.
+  const c = db.prepare("SELECT c.* FROM commands c JOIN agents a ON a.id=c.agent_id WHERE c.id=? AND (a.id=? OR a.device_id=?)").get(req.params.id, req.agent.id, req.agent.device_id);
+  if (!c || !c.accepted_at) throw httpError(404, "This computer has not started that request");
   const k = req.body && req.body.certificate, v = await validateTrusted(k);
   if (!v.ok) throw httpError(422, "Certificate rejected: " + v.errors.slice(0, 3).join("; "));
+  storable(k); if (req.agent.device_id) sameDevice(req.agent.device_id, k.device_id);
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(k.certificate_hash, k.certificate_id)) throw httpError(409, "Already registered");
   const dev = req.agent.device_id || str(req.agent.hostname, 40) || req.agent.id;
   db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
     .run(k.certificate_id, dev, k.certificate_hash, k.algorithm, `${c.requested_by} (remote)`, "remote", JSON.stringify(k), "pending", k.completed_at, c.requested_by, req.agent.id);
   if (req.agent.device_id) db.prepare("UPDATE devices SET status='Wiped' WHERE id=?").run(req.agent.device_id);
   const ok = await anchorOne(k.certificate_id);
-  db.prepare("UPDATE commands SET certificate_ids=?, updated_at=? WHERE id=?").run(JSON.stringify([...JSON.parse(c.certificate_ids), k.certificate_id]), now(), c.id);
+  const ids = JSON.parse(db.prepare("SELECT certificate_ids FROM commands WHERE id=?").get(c.id).certificate_ids);   // read again: another one may have arrived meanwhile
+  db.prepare("UPDATE commands SET certificate_ids=?, updated_at=? WHERE id=?").run(JSON.stringify([...ids, k.certificate_id]), now(), c.id);
   res.status(201).json({ ok: true, anchored: ok });
 }));
 app.post("/api/agent/commands/:id/result", agentAuth, (req, res) => {
   const c = ownCmd(req), b = req.body || {}, t = now();
-  if (c.status !== "running") throw httpError(409, "Request is not running");
+  if (c.status !== "running" && !(c.status === "failed" && c.message === LOST)) throw httpError(409, "Request is not running");
   const status = b.status === "completed" ? "completed" : "failed";
   const skipped = (Array.isArray(b.skipped) ? b.skipped : []).slice(0, 200).map(s => ({ path: str(s && s.path, 300), reason: str(s && s.reason, 200) }));
   const result = { skipped, note: "The Windows system drive is never wiped by the agent. Whole-disk erasure needs MDM or boot media." };
