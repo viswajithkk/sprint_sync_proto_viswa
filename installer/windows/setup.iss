@@ -37,6 +37,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Files]
 Source: "..\..\build\windows\app\Secure Data Wipe\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\build\windows\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Secure Data Wipe"; Filename: "{app}\Secure Data Wipe.exe"

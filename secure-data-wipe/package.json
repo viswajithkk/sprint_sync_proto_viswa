@@ -23,6 +23,7 @@
     "jsonwebtoken": "^9.0.2"
   },
   "devDependencies": {
+    "jsdom": "^31.3.0",
     "solc": "0.8.20"
   },
   "overrides": {

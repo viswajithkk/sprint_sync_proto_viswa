@@ -36,5 +36,16 @@ VSVersionInfo(
   --distpath (Join-Path $out 'app') --workpath (Join-Path $out 'work') --specpath $out (Join-Path $agent 'secure_data_wipe_agent.py')
 if ($LASTEXITCODE) { throw 'PyInstaller failed' }
 
+# The app contains Python, Tcl/Tk and PyInstaller's start program. Their licenses must come with it.
+# Python's own LICENSE.txt on Windows also has those of Tcl/Tk, OpenSSL and the other libraries in it.
+$pyLicense = Join-Path (& $py -c 'import sys; print(sys.base_prefix)') 'LICENSE.txt'
+if (-not (Test-Path $pyLicense)) { throw "Python's license was not found: $pyLicense" }
+$piLicense = Get-ChildItem (Join-Path $out 'venv\Lib\site-packages\pyinstaller-*.dist-info') -Recurse -Filter 'COPYING*' | Select-Object -First 1
+if (-not $piLicense) { throw "PyInstaller's license was not found" }
+$text = "This app contains the following software.`r`n`r`n===== Python, Tcl/Tk and the libraries that come with Python =====`r`n`r`n" + (Get-Content -Raw -Encoding UTF8 $pyLicense) +
+  "`r`n`r`n===== PyInstaller (the start program) =====`r`n`r`n" + (Get-Content -Raw -Encoding UTF8 $piLicense.FullName)
+if ($text -notmatch 'Tcl') { throw "Python's license file does not have the license of Tcl/Tk" }
+$text | Set-Content -Encoding UTF8 (Join-Path $out 'THIRD-PARTY-LICENSES.txt')
+
 & $Iscc /Qp "/DAppVersion=$version" "/DAppNumber=$number" (Join-Path $PSScriptRoot 'setup.iss'); if ($LASTEXITCODE) { throw 'Inno Setup failed' }
 Get-Item (Join-Path $root 'dist\SecureDataWipe-Agent-Setup.exe') | ForEach-Object { "Built $($_.FullName) ($([math]::Round($_.Length / 1MB, 1)) MB), version $version" }

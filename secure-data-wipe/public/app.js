@@ -14,38 +14,40 @@ const VIEWS = {
   audit: ["Audit", ["Admin", "Auditor"]], users: ["Users", ["Admin"]]
 };
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add("hidden"), 4000); }
-async function api(path, { method = "GET", body } = {}) {
+async function api(path, { method = "GET", body, full } = {}) {
   const r = await fetch("/api" + path, { method, headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && token && !path.startsWith("/auth/login")) { logout(true); throw new Error(d.error || "Signed out"); }
   if (!r.ok) { const e = new Error(d.error || "HTTP " + r.status); e.data = d; throw e; }
-  return d;
+  return full ? { data: d, total: Number(r.headers.get("X-Total-Count")) } : d;
 }
 const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 const openModal = h => { $("#layer").innerHTML = `<div class="modal">${h}</div>`; $("#layer").classList.remove("hidden"); };
 const closeModal = () => { $("#layer").classList.add("hidden"); $("#layer").innerHTML = ""; };
 const pill = (t, c) => `<span class="pill ${c || ""}">${esc(t)}</span>`;
-const stat = s => ({ anchored: pill("On blockchain", "ok"), pending: pill("Pending", "warn"), VALID: pill("Valid", "ok"), Wiped: pill("Wiped", "ok"), Ready: pill("Ready"), Failed: pill("Failed", "bad"), TAMPERED: pill("Tampered", "bad"), INVALID: pill("Invalid", "bad") }[s] || pill(s));
+const stat = s => ({ anchored: pill("On blockchain", "ok"), pending: pill("Pending", "warn"), VALID: pill("Valid", "ok"), "Files wiped": pill("Files wiped", "ok"), "Data drives wiped": pill("Data drives wiped", "ok"), Ready: pill("Ready"), Failed: pill("Failed", "bad"), TAMPERED: pill("Tampered", "bad"), INVALID: pill("Invalid", "bad") }[s] || pill(s));
 const head = (eyebrow, title, lede) => `<div class="eyebrow">${esc(eyebrow)}</div><h1 class="title">${esc(title)}</h1>${lede ? `<p class="lede">${esc(lede)}</p>` : '<div style="height:24px"></div>'}`;
 
 // ---------- boot / auth ----------
+const decodeRef = v => { try { return decodeURIComponent(v); } catch { return v; } };
+async function showVerifyLink(ref) { await show("verify"); const f = $("#content form[data-form=verifyref]"); if (f) { f.elements.ref.value = ref; f.requestSubmit(); } }
 async function boot() {
   config = await fetch("/api/config").then(r => r.json()).catch(() => ({}));
   if (config.organization) $("#orgName").textContent = config.organization;
   $("#pubBox").innerHTML = `<h3>Verify a certificate</h3>${verifyForms()}`;
   const m = location.hash.match(/^#verify=(.+)$/);
-  if (token) { try { me = (await api("/auth/me")).user; return enter(); } catch { token = null; } }
-  if (m) { $("#pubBox input[name=ref]").value = decodeURIComponent(m[1]); $("#pubBox form").requestSubmit(); $("#check").scrollIntoView(); }
+  if (token) { try { me = (await api("/auth/me")).user; enter(m && decodeRef(m[1])); return; } catch { token = null; } }
+  if (m) { $("#pubBox input[name=ref]").value = decodeRef(m[1]); $("#pubBox form").requestSubmit(); $("#check").scrollIntoView(); }
 }
 function mustChangePassword() {
   openModal(`<div class="mh"><h3>Choose a new password</h3></div><form class="stack" data-form="newpw"><p class="mute" style="margin:0">This account uses a temporary password. Set your own to continue.</p>
   <label>Current password<input name="current" type="password" autocomplete="current-password" required></label><label>New password (min 8)<input name="next" type="password" minlength="8" autocomplete="new-password" required></label><button class="btn">Save and continue</button></form>`);
 }
-function enter() {
+function enter(ref) {
   $("#site").classList.add("hidden"); $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#meName").textContent = me.name; $("#meRole").textContent = me.role;
   $("#nav").innerHTML = Object.entries(VIEWS).filter(([, v]) => v[1].includes(me.role)).map(([k, v]) => `<button class="tab" data-act="nav" data-v="${k}">${v[0]}</button>`).join("");
   if (me.must_change) return mustChangePassword();
-  show("overview");
+  if (ref) showVerifyLink(ref); else show("overview");
 }
 function logout(silent) {
   clearInterval(pollT); if (chainMap) { chainMap.destroy(); chainMap = null; }
@@ -72,11 +74,11 @@ if (typeof IntersectionObserver === "function") {
 // ---------- views ----------
 const RENDER = {
   async overview() {
-    const [s, certs] = await Promise.all([api("/stats"), api("/certificates")]);
+    const [s, certs] = await Promise.all([api("/stats"), api("/certificates?limit=5")]);
     return `<div class="eyebrow">${esc(config.organization || "")}</div>
     <h1 class="hero2">Every wipe. On the record.</h1>
     <p class="lede">${s.certificates} certificate${s.certificates === 1 ? "" : "s"} issued. ${s.anchored} recorded on the blockchain.</p>
-    <div class="grid g4">${[["Devices", s.devices], ["Wiped", s.wiped], ["Certificates", s.certificates], ["On blockchain", s.anchored]].map(x => `<div class="card stat"><span>${x[0]}</span><strong data-n="${x[1]}">0</strong></div>`).join("")}</div>
+    <div class="grid g4">${[["Devices", s.devices], ["With wiped files", s.wiped], ["Certificates", s.certificates], ["On blockchain", s.anchored]].map(x => `<div class="card stat"><span>${x[0]}</span><strong data-n="${x[1]}">0</strong></div>`).join("")}</div>
     <div class="grid g2 sect">
       <div class="card lift"><h3>Blockchain</h3><div class="kv"><div><span>Status</span><b>${s.blockchain.reachable ? "Online" : "Offline"}</b></div><div><span>Latest block</span><b>${esc(s.blockchain.block ?? "-")}</b></div><div><span>Chain ID</span><b>${esc(s.blockchain.chainId)}</b></div><div><span>Pending</span><b>${s.pending}</b></div></div>
         <div style="margin-top:22px"><span class="mute" style="font-size:12px">Registry contract</span><div class="mono">${esc(s.blockchain.contract || "not deployed")}</div></div></div>
@@ -104,9 +106,9 @@ const RENDER = {
     <div class="card sect" style="padding:20px"><h3 style="padding:0 6px">Remote wipe requests</h3><div class="tw"><table><thead><tr><th>Requested</th><th>Computer</th><th>Scope</th><th>By</th><th>Status</th><th></th><th>Certificates</th><th></th></tr></thead><tbody id="cmdRows">${cmdRows(cmds)}</tbody></table></div></div>`;
   },
   async certificates() {
-    const c = await api("/certificates");
+    certPage = { q: "", rows: [], total: 0 }; await loadCerts();
     return `${head("Records", "Certificates", "Each certificate's fingerprint is recorded on the blockchain. Anyone can verify one.")}
-    <div class="bar"><input data-filter="certrows" placeholder="Search by certificate, device, operator"></div><div class="card" style="padding:20px">${certTable(c)}</div>`;
+    <div class="bar"><input id="certQ" placeholder="Search by certificate, device, operator, method"></div><div class="card" style="padding:20px" id="certList">${certList()}</div>`;
   },
   async verify() {
     return `${head("Check", "Verify a certificate", "Enter a certificate ID, hash or transaction hash, or upload a certificate file.")}<div class="card" style="max-width:720px" data-vbox>${verifyForms()}</div>`;
@@ -171,6 +173,13 @@ async function refreshLive() {   // never leave an old status on screen without 
   const n = $("#liveNote"); if (n && v === view) n.textContent = note;
 }
 document.addEventListener("visibilitychange", refreshLive);
+const CERT_PAGE = 100; let certPage = { q: "", rows: [], total: 0 };
+async function loadCerts() {   // adds the next page. The search runs on the server, over all certificates
+  const p = certPage, r = await api(`/certificates?limit=${CERT_PAGE}&offset=${p.rows.length}&q=${encodeURIComponent(p.q)}`, { full: true });
+  const have = new Set(p.rows.map(x => x.id)); p.rows.push(...r.data.filter(x => !have.has(x.id))); p.total = r.total;   // a new certificate shifts the pages
+}
+const certList = () => `${certTable(certPage.rows)}<div class="bar" style="margin:16px 6px 0"><span class="mute">${certPage.rows.length} of ${certPage.total}</span><span class="sp"></span>${certPage.rows.length < certPage.total ? `<button class="btn sec sm" data-act="morecerts">Show more</button>` : ""}</div>`;
+let certT; function searchCerts(q) { clearTimeout(certT); certT = setTimeout(guard(async () => { const p = certPage = { q, rows: [], total: 0 }; await loadCerts(); if (p === certPage && $("#certList")) $("#certList").innerHTML = certList(); }), 250); }
 function certTable(c, compact) {
   return `<div class="tw"><table><thead><tr><th>Issued</th><th>Device</th>${compact ? "" : "<th>Operator</th><th>Method</th><th>Source</th>"}<th>Blockchain</th><th></th></tr></thead><tbody id="certrows">
   ${c.map(x => `<tr data-text="${esc((x.id + x.device_id + x.operator_id + x.algorithm).toLowerCase())}"><td style="white-space:nowrap">${fmt(x.issued_at)}</td><td><b>${esc(x.device_id)}</b></td>${compact ? "" : `<td>${esc(x.operator_id)}</td><td>${esc(x.algorithm)}</td><td>${esc(x.source)}</td>`}<td>${stat(x.anchor_status)}</td><td style="text-align:right"><a class="link" data-act="viewcert" data-id="${esc(x.id)}">View</a></td></tr>`).join("") || `<tr><td colspan="7" class="empty">No certificates yet.</td></tr>`}</tbody></table></div>`;
@@ -219,9 +228,10 @@ const ACT = {
   theme: () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"),
   openlogin: () => { $("#login").classList.remove("hidden"); const u = $("#loginForm input[name=username]"); u && u.focus(); }, closelogin: () => $("#login").classList.add("hidden"),
   viewcert: d => viewCert(d.id),
+  morecerts: guard(async () => { const p = certPage; await loadCerts(); if (p === certPage && $("#certList")) $("#certList").innerHTML = certList(); }),
   seldev: d => { sel.device = d.id; show("devices"); },
   adddev: () => openModal(`<div class="mh"><h3>Add device</h3><button class="btn sec sm" data-act="closem">Close</button></div><form class="stack" data-form="device"><p class="mute" style="margin:0">Next you get a one-time code to enroll this device's computer.</p><div class="row"><label>Device ID<input name="id" required placeholder="LAP-001"></label><label>Serial number<input name="serial" required></label></div><div class="row"><label>Model<input name="model" required></label><label>Storage<input name="storage" placeholder="512 GB SSD"></label></div><div class="row"><label>Department<input name="department"></label><label>Status<select name="status"><option>Ready</option><option>Pending Review</option></select></label></div><button class="btn">Add device</button></form>`),
-  adduser: () => openModal(`<div class="mh"><h3>Add user</h3><button class="btn sec sm" data-act="closem">Close</button></div><form class="stack" data-form="user"><div class="row"><label>Name<input name="name" required></label><label>Username<input name="username" required></label></div><div class="row"><label>Password (min 8)<input name="password" type="password" minlength="8" required></label><label>Role<select name="role"><option>Technician</option><option>Auditor</option><option>Admin</option></select></label></div><button class="btn">Create user</button></form>`),
+  adduser: () => openModal(`<div class="mh"><h3>Add user</h3><button class="btn sec sm" data-act="closem">Close</button></div><form class="stack" data-form="user"><div class="row"><label>Name<input name="name" required></label><label>Username<input name="username" required></label></div><div class="row"><label>Temporary password (min 8)<input name="password" type="password" minlength="8" required></label><label>Role<select name="role"><option>Technician</option><option>Auditor</option><option>Admin</option></select></label></div><button class="btn">Create user</button></form>`),
   newcode: guard(async d => { if (d.enrolled && !confirm("This device already has an enrolled computer. When the new code is used, the old enrollment stops working.\n\nCreate a new code?")) return;
     const r = await api("/agents/enroll-code", { method: "POST", body: { deviceId: d.id } }); await show("devices"); showCode(r, "Enrollment code"); }),
   remotewipe: d => { const a = agentsCache.find(x => x.id === d.id); if (!a) return;
@@ -241,8 +251,8 @@ const ACT = {
   revokeagent: guard(async d => { if (!confirm("Revoke this computer? Nobody can sign in to the app on it until you enroll it again with a new code.")) return; await api("/agents/" + encodeURIComponent(d.id), { method: "DELETE" }); toast("Agent revoked"); show("connected"); }),
   deldev: guard(async d => { if (!confirm("Delete device " + d.id + "?\n\nIts computer is no longer enrolled after this.")) return; await api("/devices/" + encodeURIComponent(d.id), { method: "DELETE" }); sel.device = null; show("devices"); }),
   toggleuser: guard(async d => { await api("/users/" + d.id, { method: "PATCH", body: { active: d.a === "1" } }); show("users"); }),
-  resetpw: guard(async d => { const p = prompt("New password (min 8 characters):"); if (!p) return; await api("/users/" + d.id, { method: "PATCH", body: { password: p } }); toast("Password reset"); }),
-  chkaudit: guard(async () => { const r = await api("/audit/verify"); $("#auditRes").textContent = r.ok ? `Intact: ${r.checked} entries verified.` : `Broken at entry ${r.brokenAt}.`; }),
+  resetpw: guard(async d => { const p = prompt("Temporary password (min 8 characters). The user must change it at the next sign-in:"); if (!p) return; await api("/users/" + d.id, { method: "PATCH", body: { password: p } }); toast("Password reset. The user must choose a new one at the next sign-in."); }),
+  chkaudit: guard(async () => { const r = await api("/audit/verify"); $("#auditRes").textContent = r.ok ? `Intact: ${r.checked} entries verified. Newest: #${r.latest.seq}, fingerprint ${r.latest.hash.slice(0, 16)}. Note it down to compare later.` : r.missing ? `Broken: the newest entries were deleted or changed, from entry ${r.brokenAt}.` : `Broken at entry ${r.brokenAt}.`; }),
   chpw: guard(async () => { const cur = prompt("Current password:"); if (!cur) return; const nx = prompt("New password (min 8 characters):"); if (!nx) return; setSession(await api("/auth/change-password", { method: "POST", body: { current: cur, next: nx } })); toast("Password changed. Other sessions were signed out."); }),
   dl: guard(async d => { const r = await api("/certificates/" + encodeURIComponent(d.id)); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(r.certificate, null, 2)], { type: "application/json" })); a.download = `SecureDataWipe-${d.id}.json`; a.click(); URL.revokeObjectURL(a.href); })
 };
@@ -251,6 +261,7 @@ document.addEventListener("input", e => {
   const f = e.target.dataset && e.target.dataset.filter;
   if (f) { const q = e.target.value.toLowerCase(); document.querySelectorAll(`#${f} tr[data-text]`).forEach(r => r.classList.toggle("hidden", !r.dataset.text.includes(q))); }
   if (e.target.id === "logQ") refreshLogs();
+  if (e.target.id === "certQ") searchCerts(e.target.value.trim());
 });
 document.addEventListener("change", e => { if (e.target.name === "scope" && $("#pathsBox")) $("#pathsBox").classList.toggle("hidden", e.target.value !== "folders"); if (e.target.id === "logKind") refreshLogs(); });
 let logT; function refreshLogs() { clearTimeout(logT); logT = setTimeout(guard(async () => { $("#logRows").innerHTML = logTable(await api(`/logs?kind=${encodeURIComponent($("#logKind").value)}&q=${encodeURIComponent($("#logQ").value)}`)); }), 250); }
@@ -283,5 +294,6 @@ const FORMS = {
 document.addEventListener("submit", e => { const f = e.target.closest("[data-form]"); if (!f || !FORMS[f.dataset.form]) return; e.preventDefault(); guard(FORMS[f.dataset.form])(f); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { closeModal(); $("#login").classList.add("hidden"); } });
 document.addEventListener("mousedown", e => { if (e.target.id === "login") $("#login").classList.add("hidden"); });
+window.addEventListener("hashchange", () => { const m = location.hash.match(/^#verify=(.+)$/); if (m && me && !me.must_change) showVerifyLink(decodeRef(m[1])); });
 boot();
 })();

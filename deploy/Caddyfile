@@ -1,6 +1,7 @@
 # HTTPS front door for docker-compose.yml.
 # SITE_ADDRESS=wipe.example.org           -> a trusted certificate is obtained and renewed automatically
 # SITE_ADDRESS=203.0.113.7 + TLS_MODE=ip  -> the same for a public IP address (short-lived certificate, renewed every few days)
+# SITE_ADDRESS=10.0.0.5 (company network) -> a certificate from Caddy's own local authority: install its root on every computer, see DOCKER.md
 # SITE_ADDRESS=localhost                  -> a certificate from Caddy's own local authority (browsers show a warning)
 # SITE_ADDRESS=http://10.0.0.5            -> plain HTTP, for closed test networks only
 {
@@ -23,7 +24,7 @@
 {$SITE_ADDRESS:localhost} {
 	import {$TLS_MODE:auto}
 	request_body {
-		max_size 10MB
+		max_size 70MB                       # a certificate lists every erased file
 	}
 	# Caddy replaces X-Forwarded-For from outside, so clients cannot fake their address.
 	reverse_proxy api:3000

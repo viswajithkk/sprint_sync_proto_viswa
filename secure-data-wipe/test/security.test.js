@@ -19,7 +19,7 @@ async function startServer(t, env = {}, dir = fs.mkdtempSync(path.join(os.tmpdir
   };
   const raw = (url, body) => fetch(base + url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
   const login = async (username, password, ip) => (await api("/api/auth/login", { body: { username, password }, ip })).data.token;
-  return { api, raw, login, dir, exitCode: () => p.exitCode, log: () => log, stop: async () => { p.kill(); await exited; } };
+  return { api, raw, login, base, get: url => fetch(base + url), dir, exitCode: () => p.exitCode, log: () => log, stop: async () => { p.kill(); await exited; } };
 }
 const PW = { ADMIN_PASSWORD: "correct-horse-1", TECH_PASSWORD: "correct-horse-2", AUDITOR_PASSWORD: "correct-horse-3" };
 function makeCert(sizes, extra = {}) {
@@ -218,7 +218,7 @@ test("a computer can file certificates only for its own device", async t => {
   const status = async id => (await s.api("/api/devices", { token: admin })).data.find(d => d.id === id).status;
   assert.deepEqual([await status("MINE"), await status("OTHER")], ["Ready", "Ready"]);
   const ok = await send(makeCert([10]));
-  assert.equal(ok.status, 201); assert.equal(ok.data.device_id, "MINE"); assert.equal(await status("MINE"), "Wiped");
+  assert.equal(ok.status, 201); assert.equal(ok.data.device_id, "MINE"); assert.equal(await status("MINE"), "Files wiped");
 });
 test("certificates with impossible dates or IDs are refused", async t => {
   const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin), tech = (await signIn(s, a)).data.token;
@@ -245,4 +245,84 @@ test("a long remote wipe stays alive, and its certificate is accepted even when 
   assert.equal((await post("certificate", { certificate: makeCert([20], { device_id: "BIG" }) }, again.token)).status, 201);   // enrolled again
   const other = await enroll(s, admin); assert.equal((await post("certificate", { certificate: makeCert([30]) }, other.token)).status, 404);
   const c = await status(); assert.equal(c.status, "completed"); assert.equal(c.certificate_ids.length, 2);
+});
+// A remote wipe that the background agent has accepted. Returns the calls that the agent makes.
+async function remoteWipe(s, admin, a, serial, body) {
+  await beat(s, a, "0.9.0-svc"); await s.api("/api/agents/" + a.agentId, { method: "PATCH", token: admin, body: { requireConfirm: false } });
+  const id = (await s.api(`/api/agents/${a.agentId}/commands`, { token: admin, body: { confirmText: serial, ...body } })).data.command.id;
+  await beat(s, a, "0.9.0-svc"); const post = (what, b) => s.api(`/api/agent/commands/${id}/${what}`, { token: a.token, body: b });
+  assert.equal((await post("accept", {})).status, 200); return post;
+}
+test("the certificate of a wipe with 20,000 files is accepted, listed and can be checked as a file", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin, "MANY"), post = await remoteWipe(s, admin, a, "S-MANY", { scope: "folders", paths: ["D:\\many"] });
+  const passes = ["00", "FF", "RANDOM"].map((pattern, i) => ({ pass: i + 1, pattern, bytes_written: 100, verification: "passed", sha256_of_pass_data: sha(Buffer.alloc(100, i ? 255 : 0)) }));
+  const c = makeCert([1], { algorithm: cert.METHODS.DOD_3PASS.algorithm, file_count: 20000, total_bytes: 2000000, files: Array.from({ length: 20000 }, (_, i) => ({ path: "D:\\many\\folder\\document-" + i, original_size: 100, original_sha256: sha("x"), status: "verified", passes })) });
+  assert.ok(JSON.stringify(c).length > 10 * 1048576);
+  assert.equal((await post("certificate", { certificate: c })).status, 201);
+  const check = () => s.api("/api/verify", { body: { certificate: c } }), r = await check();
+  assert.equal(r.status, 200); assert.equal(r.data.hashMatches, true); assert.equal(r.data.structureValid, true);
+  const codes = []; for (let i = 0; i < 10; i++) codes.push((await check()).status);
+  assert.equal(codes.at(-1), 429);                                                                  // large checks have their own, lower limit
+  assert.match((await s.api("/api/logs?kind=wipe", { token: admin })).data[0].detail, /20000 file\(s\), 2000000 bytes/);
+  const big = { certificate: { x: "x".repeat(65 * 1048576) } }; assert.equal((await post("certificate", big)).status, 413);
+});
+test("the device status says what was erased", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin, "PC-7"), status = async () => (await s.api("/api/devices", { token: admin })).data[0].status;
+  const wipe = async (body, sizes, skipped = []) => { const post = await remoteWipe(s, admin, a, "S-PC-7", body); assert.equal((await post("certificate", { certificate: makeCert(sizes) })).status, 201); assert.equal((await post("result", { status: "completed", skipped })).status, 200); };
+  await wipe({ scope: "folders", paths: ["D:\\empty"] }, []); assert.equal(await status(), "Ready");                                     // an empty folder: nothing was erased
+  await wipe({ scope: "folders", paths: ["D:\\a"] }, [10]); assert.equal(await status(), "Files wiped");
+  await wipe({ scope: "data_drives" }, [20], [{ path: "D:\\b", reason: "in use" }]); assert.equal(await status(), "Files wiped");        // something was left out
+  await wipe({ scope: "data_drives" }, [30]); assert.equal(await status(), "Data drives wiped");
+  await s.stop(); const D = require("better-sqlite3"), db = new D(path.join(s.dir, "securedatawipe.db"));                                // a database from an older version
+  db.prepare("UPDATE devices SET status='Wiped'").run(); db.prepare("DELETE FROM meta WHERE k='status_names_v2'").run(); db.close();
+  const b = await startServer(t, PW, s.dir); assert.equal((await b.api("/api/devices", { token: await b.login("admin", PW.ADMIN_PASSWORD) })).data[0].status, "Files wiped");
+});
+test("wrong guesses from other addresses cannot lock a user out where they signed in before", async t => {
+  const s = await startServer(t, PW), home = "203.0.113.50", admin = await s.login("admin", PW.ADMIN_PASSWORD, home), a = await enroll(s, admin);
+  const guess = (n, ip) => Promise.all(Array.from({ length: n }, () => s.api("/api/auth/login", { body: { username: "admin", password: "bad" }, ip })));
+  for (let i = 0; i < 6; i++) await guess(18, "198.51.100." + i);
+  assert.equal((await s.api("/api/auth/login", { body: { username: "admin", password: PW.ADMIN_PASSWORD }, ip: "198.51.100.99" })).status, 429);   // guessing is still limited
+  assert.ok(await s.login("admin", PW.ADMIN_PASSWORD, home));
+  assert.equal((await signIn(s, a, "admin", PW.ADMIN_PASSWORD)).status, 200);                      // and on an enrolled computer
+});
+test("many computers behind one address can enroll and sign in, but wrong codes are limited", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD);
+  for (let i = 0; i < 25; i++) { const a = await enroll(s, admin); assert.ok(a.token, "computer " + i); if (i > 2) continue; assert.equal((await signIn(s, a)).status, 200); }
+  const codes = []; for (let i = 0; i < 11; i++) codes.push((await s.api("/api/agent/enroll", { body: { code: "AAAA-AAA" + i } })).status);
+  assert.deepEqual(codes, [...Array(10).fill(403), 429]);
+});
+test("a password set by an Admin is temporary, and a blocked user's old sign-in stays ended", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), user = b => s.api("/api/users", { token: admin, body: { name: "N", role: "Technician", password: "given-by-admin", ...b } });
+  const made = await user({ username: "newbie" }); assert.equal(made.status, 201); assert.equal(made.data.must_change, true);
+  const first = await s.login("newbie", "given-by-admin"); assert.equal((await s.api("/api/devices", { token: first })).status, 403);
+  const own = (await s.api("/api/auth/change-password", { token: first, body: { current: "given-by-admin", next: "my-own-secret" } })).data.token;
+  const patch = body => s.api("/api/users/" + made.data.id, { method: "PATCH", token: admin, body }), works = async () => (await s.api("/api/devices", { token: own })).status;
+  assert.equal(await works(), 200); await patch({ active: false }); assert.equal(await works(), 401); await patch({ active: true }); assert.equal(await works(), 401);
+  assert.equal((await patch({ password: "reset-by-admin" })).data.must_change, true);
+  assert.equal((await user({ username: "NewBie" })).status, 409);
+});
+test("two devices cannot share a serial number", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), add = (id, serial) => s.api("/api/devices", { token: admin, body: { id, serial, model: "M" } });
+  assert.equal((await add("A", "SN-1")).status, 201); assert.equal((await add("B", "sn-1")).status, 409); assert.equal((await add("B", "SN-2")).status, 201);
+});
+test("the audit check notices deleted entries, also the newest ones", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), check = async () => (await s.api("/api/audit/verify", { token: admin })).data, db = sqlite(s); t.after(() => db.close());
+  for (let i = 0; i < 3; i++) await enroll(s, admin);
+  const good = await check(); assert.equal(good.ok, true); assert.match(good.latest.hash, /^[0-9a-f]{64}$/);
+  db.prepare("DELETE FROM audit WHERE seq>?").run(good.latest.seq - 2);
+  const bad = await check(); assert.deepEqual([bad.ok, bad.missing, bad.brokenAt], [false, true, good.latest.seq - 1]);
+});
+test("all certificates can be listed and searched, page by page", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), db = sqlite(s); t.after(() => db.close());
+  const ins = db.prepare("INSERT INTO certificates(id,device_id,hash,source,json,anchor_status,issued_at) VALUES(?,?,?,?,?,?,?)");
+  db.transaction(() => { for (let i = 0; i < 620; i++) ins.run("c" + i, i === 0 ? "OLD_ONE" : "D1", "h" + i, "agent", "{}", "anchored", new Date(1.7e12 + i * 1000).toISOString()); })();
+  const list = async q => (await s.api("/api/certificates" + q, { token: admin })).data.map(c => c.id);
+  const all = [...await list("?limit=500"), ...await list("?limit=500&offset=500")]; assert.equal(new Set(all).size, 620); assert.equal(all[0], "c619");
+  assert.deepEqual(await list("?q=old_one"), ["c0"]); assert.deepEqual(await list("?q=old%25one"), []);
+  assert.equal((await list("?limit=x&offset=-1")).length, 500);
+});
+test("a server that runs from the repository offers the agent files, and only those", { skip: !fs.existsSync(path.join(ROOT, "../secure-data-wipe-agent/install.sh")) }, async t => {
+  const s = await startServer(t, PW), get = f => s.get("/agent/" + f);
+  for (const f of ["install.sh", "install.ps1", "secure_data_wipe_headless.py"]) { const r = await get(f); assert.equal(r.status, 200, f); assert.match(r.headers.get("content-type"), /text\/plain/); }
+  for (const f of ["test_agents.py", "agent_state.json", "..%2fREADME.md", ""]) assert.equal((await get(f)).status, 404, f);
 });

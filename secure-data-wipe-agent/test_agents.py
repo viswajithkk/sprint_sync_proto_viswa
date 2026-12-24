@@ -1,6 +1,7 @@
 """End-to-end test of both REAL agents against a RUNNING test server: enrollment, connection status, remote wipe, signed upload.
 Only for a throwaway server. It wipes sample files that it creates itself in a temporary folder.
     BASE=http://127.0.0.1:3000 ADMIN_PASSWORD=... TECH_PASSWORD=... python3 test_agents.py        (Linux without a screen: xvfb-run -a python3 ...)
+    ... python3 test_agents.py Engine        only the safety checks, without a server (any BASE)
 """
 import http.server
 import importlib.util
@@ -8,6 +9,7 @@ import json
 import os
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -206,6 +208,132 @@ class Engine(unittest.TestCase):
         self.assertEqual(srv.certificate.call_args[0][1], "CMD-1")
 
 
+    def test_other_drives_inside_are_refused(self):
+        for name, (module, wipe) in self.wipes.items():
+            folder = sample("mount-" + name)
+            real = os.path.ismount
+            with self.subTest(name + ", found by the folder"), mock.patch.object(module.os.path, "ismount", lambda p: Path(p) == folder / "sub" or real(p)):
+                with self.assertRaisesRegex(PermissionError, "mounted inside"):
+                    wipe(folder)
+                self.untouched(folder)
+            if sys.platform == "linux":                   # a bind mount on the same disk is only in this list
+                line = "36 35 98:0 / %s rw - ext4 /dev/x rw\n" % str(folder / "my share").replace(" ", "\\040")
+                with self.subTest(name + ", found in the list"), mock.patch.object(module, "open", mock.mock_open(read_data=line.encode()), create=True):
+                    self.assertEqual(module._mounts_inside(folder), [folder / "my share"])
+                    self.assertEqual(module._mounts_inside(folder / "sub"), [])
+
+    @unittest.skipUnless(sys.platform == "linux" and hasattr(os, "geteuid") and os.geteuid() == 0, "needs root")
+    def test_a_real_mount_is_not_erased(self):
+        for name, (module, wipe) in self.wipes.items():
+            with self.subTest(name):
+                folder, other = sample("real-" + name), sample("share-" + name)
+                if subprocess.run(["mount", "--bind", str(other), str(folder / "sub")], capture_output=True).returncode:
+                    self.skipTest("mounting is not allowed here")
+                try:
+                    with self.assertRaisesRegex(PermissionError, "mounted inside"):
+                        wipe(folder)
+                finally:
+                    subprocess.run(["umount", str(folder / "sub")], check=True)
+                self.untouched(folder)
+                self.untouched(other)
+
+    def test_home_folders_of_all_users_are_refused(self):
+        for name, (module, _) in self.wipes.items():
+            homes = TMP / ("homes-" + name)
+            (homes / "alice" / "old").mkdir(parents=True)
+            with self.subTest(name), mock.patch.object(module, "_homes", lambda: {homes, homes / "alice"}):
+                for bad in (homes, homes / "alice"):
+                    with self.assertRaisesRegex(PermissionError, "home folder"):
+                        module.check_target(str(bad))
+                self.assertEqual(module.check_target(str(homes / "alice" / "old")), homes / "alice" / "old")
+            found = module._homes()
+            self.assertIn(Path(os.environ["PUBLIC"]).parent.resolve() if os.name == "nt" else Path("/home").resolve(), found)
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux has such names")
+    def test_a_file_name_that_is_not_text(self):
+        for name, (module, wipe) in self.wipes.items():
+            with self.subTest(name):
+                folder = sample("name-" + name)
+                with open(os.fsencode(folder) + b"/caf\xe9.txt", "wb") as f:
+                    f.write(b"secret")
+                cert = next(x for x in wipe(folder) if isinstance(x, dict))
+                self.assertFalse(folder.exists())
+                self.assertIn(str(folder / "caf\\udce9.txt"), [f["path"] for f in cert["files"]])
+                self.assertEqual(cert["certificate_hash"], module.sha256_json({k: v for k, v in cert.items() if k != "certificate_hash"}))
+
+    def test_too_many_files_for_a_certificate(self):
+        for name, (module, wipe) in self.wipes.items():
+            with self.subTest(name):
+                folder = sample("many-" + name)
+                with mock.patch.object(module, "CERT_LIMIT", 1000), self.assertRaisesRegex(PermissionError, "too many for one certificate"):
+                    wipe(folder)
+                self.untouched(folder)
+                files, passes = [(folder / f, 30000) for f in ("a.txt", "sub/b.bin")], 3        # the estimate is never too low
+                cert = next(x for x in wipe(folder) if isinstance(x, dict))
+                with mock.patch.object(module, "CERT_LIMIT", len(json.dumps(cert["files"]))), self.assertRaises(PermissionError):
+                    module.check_certificate_size(files, passes)
+
+    def test_enrolled_again_while_running(self):
+        s = self.service
+        old, new = {"server": "https://old.example", "token": "old", "agentId": "A"}, {"server": "https://new.example", "token": "new", "agentId": "B"}
+        seen = []
+
+        def heartbeat(srv, token, *a):
+            seen.append((srv.url, token))
+            if token == "old" or len(seen) > 2:
+                raise s.ApiError(401, "revoked")
+            return {}
+        s.save_private_json(s.STATE_FILE, new)
+        with mock.patch.object(s.Server, "heartbeat", heartbeat), mock.patch.object(s, "HEARTBEAT_SECONDS", 0):
+            runner = s.Runner(old)
+            runner.next_upload = time.time() + 60
+            self.assertEqual(runner.loop(), 0)
+        self.assertEqual(seen, [("https://old.example", "old"), ("https://new.example", "new"), ("https://new.example", "new")])
+        self.assertFalse(s.STATE_FILE.exists(), "really revoked in the end")
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_https_with_a_company_certificate(self):
+        """A server in a company network: refused until its root certificate is installed on the computer (DOCKER.md, 2b)."""
+        d = TMP / "tls"
+        d.mkdir()
+        (d / "ext").write_text("subjectAltName=IP:127.0.0.1\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n")
+        for args in ("req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 2 -subj /CN=Root -addext keyUsage=critical,keyCertSign",
+                     "req -newkey rsa:2048 -nodes -keyout srv.key -out srv.csr -subj /CN=server",
+                     "x509 -req -in srv.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out srv.crt -days 2 -extfile ext"):
+            subprocess.run(["openssl", *args.split()], cwd=d, check=True, capture_output=True)
+
+        class Ok(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+            def log_message(self, *a):
+                pass
+        web_server = http.server.HTTPServer(("127.0.0.1", 0), Ok)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(d / "srv.crt", d / "srv.key")
+        web_server.socket = tls.wrap_socket(web_server.socket, server_side=True)
+        web_server.handle_error = lambda *a: None
+        threading.Thread(target=web_server.serve_forever, daemon=True).start()
+        try:
+            url = "https://127.0.0.1:%d" % web_server.server_port
+            desktop = self.desktop.Server()
+            desktop.url = url
+            for name, module, srv in (("desktop", self.desktop, desktop), ("service", self.service, self.service.Server(url))):
+                with self.subTest(name):
+                    urllib.request.install_opener(None)       # Python reads the computer's list of authorities once per process
+                    with self.assertRaisesRegex(module.ApiError, "CERTIFICATE_VERIFY_FAILED"):
+                        srv._req("GET", "/")
+                    urllib.request.install_opener(None)
+                    with mock.patch.dict(os.environ, {"SSL_CERT_FILE": str(d / "ca.crt")}):       # stands for the computer's own list
+                        self.assertEqual(srv._req("GET", "/"), {"ok": True})
+        finally:
+            urllib.request.install_opener(None)
+            web_server.shutdown()
+            web_server.server_close()
+
+
 class Agents(unittest.TestCase):
     def assert_wiped(self, cid, folder, seconds=60, tick=lambda: time.sleep(.2)):
         c = until(lambda: (lambda x: x if x["status"] in ("completed", "failed", "cancelled") else None)(command(cid)), "remote wipe", seconds, tick)
@@ -253,6 +381,43 @@ class Agents(unittest.TestCase):
         finally:
             p.kill()
             p.wait()
+
+    def test_closing_during_a_wipe(self):
+        agent = load_agent("agent_close", HERE / "secure_data_wipe_agent.py")
+        app = agent.App()
+        folder, answers, asked = TMP / "close", [False, True], []
+        folder.mkdir()
+        for i in range(4):
+            (folder / str(i)).write_bytes(b"A" * 20_000_000)
+
+        def ask(*a, **k):
+            asked.append(a)
+            return answers.pop(0)
+        real, go = agent.wipe_file, threading.Event()
+
+        def slow(*a):
+            go.wait(20)
+            return real(*a)
+        closed = mock.Mock(side_effect=app.destroy)
+        with mock.patch.object(agent.messagebox, "askyesno", ask), mock.patch.object(agent, "wipe_file", slow), mock.patch.object(app, "destroy", closed):
+            app.busy = True
+            app.start_progress("Starting...")
+            threading.Thread(target=app._wipe_worker, args=(str(folder), "op", "D", "DOD_3PASS", 4, False), daemon=True).start()
+            app.update()
+            app.on_close()                                   # "Cancel": the wipe goes on
+            self.assertEqual((len(asked), app.closing, app.cancel.is_set()), (1, False, False))
+            app.on_close()                                   # "Stop and close": waits for the wipe to stop
+            self.assertTrue(app.closing and app.cancel.is_set())
+            self.assertFalse(closed.called, "closed while the wipe was still running")
+            go.set()
+
+            def tick():
+                if not closed.called:
+                    app.update()
+                time.sleep(.02)
+            until(lambda: closed.called, "closed after the wipe had stopped", tick=tick)
+        self.assertFalse(app.busy)
+        self.assertEqual((len(asked), len(list(folder.iterdir()))), (2, 4))
 
     def test_desktop_agent(self):
         agent = load_agent("agent", HERE / "secure_data_wipe_agent.py")
@@ -337,6 +502,7 @@ class Agents(unittest.TestCase):
             self.assertIn(str(folder), prompts[0])            # the person sees what will be erased
             self.assertEqual(cert_files(agent.CERT_DIR), [])
 
+            until(lambda: not app.busy and not app.cmd_running, "remote wipe finished in the app", tick=tick)     # otherwise it asks before it closes
             app.on_close()
             self.assertFalse(online(agent_id), "still online after the app closed")
             app = agent.App()                                 # opened again: Offline until somebody signs in
@@ -355,7 +521,8 @@ class Agents(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    TOKEN = web("/auth/login", {"username": "admin", "password": os.environ["ADMIN_PASSWORD"]})["token"]
+    if sys.argv[1:] != ["Engine"]:                           # those tests need no server
+        TOKEN = web("/auth/login", {"username": "admin", "password": os.environ["ADMIN_PASSWORD"]})["token"]
     try:
         unittest.main(verbosity=2)
     finally:

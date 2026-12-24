@@ -11,6 +11,7 @@ function Entry { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersi
 
 Install
 Check (Test-Path $link) 'Start menu shortcut'
+Check ((Test-Path "$app\LICENSE.txt") -and (Test-Path "$app\THIRD-PARTY-LICENSES.txt")) 'licenses are installed'
 Check ([bool](Entry)) 'listed under installed apps'
 $p = Start-Process "$app\Secure Data Wipe.exe" -PassThru
 for ($i = 0; $i -lt 30 -and $p.MainWindowTitle -notlike 'Secure Data Wipe v*'; $i++) { Start-Sleep 1; $p.Refresh() }

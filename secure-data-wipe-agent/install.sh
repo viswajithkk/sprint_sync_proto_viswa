@@ -38,6 +38,13 @@ mkdir -p "$DIR"; chmod 700 "$DIR"
 fetch "$SERVER/agent/secure_data_wipe_headless.py" "$DIR/secure_data_wipe_headless.py"
 chmod 700 "$DIR/secure_data_wipe_headless.py"
 
+# Enrolling again: an old process must not run while its enrollment is replaced. If anything fails, it starts again as it was.
+UNIT=secure-data-wipe-agent
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$UNIT"; then
+  systemctl stop "$UNIT"
+  trap '[ $? -eq 0 ] || systemctl start "$UNIT"' EXIT
+fi
+
 echo "==> Enrolling with $SERVER"
 "$PY" -I "$DIR/secure_data_wipe_headless.py" enroll --server "$SERVER" --code "$CODE" ${ENROLL_ARGS[@]+"${ENROLL_ARGS[@]}"}
 
@@ -68,7 +75,8 @@ User=root
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now secure-data-wipe-agent
+systemctl enable secure-data-wipe-agent
+systemctl restart secure-data-wipe-agent
 sleep 2
 systemctl --no-pager --lines=5 status secure-data-wipe-agent || true
 echo

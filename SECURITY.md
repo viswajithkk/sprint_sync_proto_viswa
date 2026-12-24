@@ -22,4 +22,4 @@ These are described in the limitations and are not vulnerabilities by themselves
 - The test blockchain uses Hardhat's public test key and forgets everything when it restarts.
 - Overwriting files does not guarantee physical erasure on SSDs and cloud disks.
 - An administrator of a computer can read that computer's agent token.
-- `npm audit` reports problems in the test blockchain's packages (Hardhat). They never ship with the server. Keep port 8545 closed.
+- The test blockchain's packages (Hardhat) never ship with the server. Keep port 8545 closed.

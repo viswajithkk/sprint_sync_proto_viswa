@@ -5,7 +5,16 @@
   "private": true,
   "type": "module",
   "description": "Local Ethereum dev chain for Secure Data Wipe (kept apart from the API so its packages never ship with it)",
-  "engines": { "node": ">=22.13.0" },
-  "scripts": { "start": "hardhat node --hostname 127.0.0.1" },
-  "dependencies": { "hardhat": "^3.25.0" }
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "hardhat node --hostname 127.0.0.1"
+  },
+  "dependencies": {
+    "hardhat": "^3.25.0"
+  },
+  "overrides": {
+    "zod": "^4.6.6"
+  }
 }

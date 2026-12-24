@@ -97,6 +97,11 @@ def sha256_file(path: Path, tick=lambda n: None) -> str:
     return h.hexdigest()
 
 
+def printable(v) -> str:
+    """A file name on Linux can hold bytes that are not valid text. They are written as \\udcXX, so that a certificate can always be made."""
+    return str(v).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def canonical_json(obj) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
@@ -159,6 +164,40 @@ def _is_link_like(p: Path) -> bool:
     return False
 
 
+def _mounts_inside(t: Path) -> list:
+    """Other drives, network shares and bind mounts below this folder. On Windows they are junctions, which are refused anyway."""
+    out = []
+    try:
+        with open("/proc/self/mountinfo", "rb") as f:
+            for line in f:
+                raw = line.split(b" ")[4]               # spaces and such are written as \\040
+                for code, char in ((b"\\040", b" "), (b"\\011", b"\t"), (b"\\012", b"\n"), (b"\\134", b"\\")):
+                    raw = raw.replace(code, char)
+                p = Path(os.fsdecode(raw))
+                if t in p.parents:
+                    out.append(p)
+    except OSError:
+        pass                                            # not Linux: scan_target asks for each folder
+    return out
+
+
+def _homes() -> set:
+    """The folders of all users of this computer, and the folder that holds them."""
+    out = set()
+    if os.name == "nt":
+        base = Path(os.environ.get("PUBLIC") or os.environ.get("SystemDrive", "C:") + "\\Users\\Public").parent
+    else:
+        base = Path("/Users" if sys.platform == "darwin" else "/home")
+        import pwd
+        out.update(Path(u.pw_dir) for u in pwd.getpwall() if 1000 <= u.pw_uid < 65534 and u.pw_dir not in ("", "/"))
+    out.add(base)
+    try:
+        out.update(p for p in base.iterdir() if p.is_dir())
+    except OSError:
+        pass
+    return {p.resolve() for p in out if p.exists()}
+
+
 def check_target(target: str) -> Path:
     raw = Path(target)
     if not raw.exists():
@@ -174,6 +213,9 @@ def check_target(target: str) -> Path:
     home = Path.home().resolve()
     if t == home or t in home.parents:
         raise PermissionError("The service account's home folder (or a parent of it) cannot be selected.")
+    for h in _homes():
+        if t == h or t in h.parents:
+            raise PermissionError("A user's whole home folder (or a parent of it) cannot be selected: %s. Choose a folder inside it." % h)
     here = BASE_DIR.resolve()
     if t == here or t in here.parents:
         raise PermissionError("That target contains this agent.")
@@ -194,7 +236,9 @@ def _unreadable(e):
 
 def scan_target(target: str):
     t = check_target(target)
-    files, dirs = [], []
+    files, dirs, mounts = [], [], _mounts_inside(t)
+    if mounts:
+        raise PermissionError("Another drive or network share is mounted inside this folder: %s. Nothing was erased." % mounts[0])
     if t.is_file():
         return t, [(t, _file_size(t))], [], "file"
     for root, dnames, fnames in os.walk(t, onerror=_unreadable, followlinks=False):
@@ -203,6 +247,8 @@ def scan_target(target: str):
         for d in dnames:
             if _is_link_like(rp / d):
                 raise PermissionError("Link/junction inside target is not allowed: %s" % (rp / d))
+            if os.path.ismount(rp / d):
+                raise PermissionError("Another drive or network share is mounted inside this folder: %s. Nothing was erased." % (rp / d))
         for f in fnames:
             fp = rp / f
             if _is_link_like(fp):
@@ -212,6 +258,16 @@ def scan_target(target: str):
 
 
 # ============================================================ wiping
+CERT_LIMIT = 60 * 1024 * 1024       # the server accepts certificates up to 64 MB
+
+
+def check_certificate_size(files, passes):
+    """The certificate lists every file. One that the server refuses for its size would leave a finished wipe without its proof."""
+    size = sum(len(json.dumps(printable(p))) + 220 + 200 * passes for p, _ in files)
+    if size > CERT_LIMIT:
+        raise PermissionError("%d files are too many for one certificate. Choose the folders inside it one by one. Nothing was erased." % len(files))
+
+
 def _writable(path: Path):
     try:
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
@@ -252,7 +308,7 @@ def check_free(files, tick, cancel: threading.Event):
 
 
 def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event) -> dict:
-    entry = {"path": str(path), "original_size": size, "original_sha256": sha256_file(path, tick), "passes": [], "status": "verified"}
+    entry = {"path": printable(path), "original_size": size, "original_sha256": sha256_file(path, tick), "passes": [], "status": "verified"}
     if size == 0:
         return entry
     _writable(path)
@@ -277,6 +333,8 @@ def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event) ->
             f.seek(0)  # read-back verification of the whole file
             pos = 0
             while pos < size:
+                if cancel.is_set():
+                    raise Cancelled()
                 data = f.read(min(CHUNK, size - pos))
                 if not data:
                     raise IOError("Short read while verifying %s" % path.name)
@@ -305,6 +363,7 @@ def run_wipe(target, operator_id, device_id, method_id, progress, cancel, comman
     """Returns the certificate and its file. The file is kept only until the server has the certificate."""
     algorithm, patterns = METHODS[method_id]
     t, files, dirs, ttype = scan_target(target)
+    check_certificate_size(files, len(patterns))
     total = sum(s for _, s in files)
     work = max(1, total * len(patterns))
     done = [0]
@@ -317,7 +376,7 @@ def run_wipe(target, operator_id, device_id, method_id, progress, cancel, comman
     started = utc_now()
     entries = []
     for idx, (p, size) in enumerate(files, 1):
-        log.info("[%d/%d] %s", idx, len(files), p)
+        log.info("[%d/%d] %s", idx, len(files), printable(p))
         try:
             entries.append(wipe_file(p, size, patterns, tick, cancel))
         except OSError as e:
@@ -336,9 +395,9 @@ def run_wipe(target, operator_id, device_id, method_id, progress, cancel, comman
             pass
     cert = {
         "certificate_id": str(uuid.uuid4()),
-        "operator_id": operator_id,
-        "hostname": socket.gethostname(),
-        "target": str(t),
+        "operator_id": printable(operator_id),
+        "hostname": printable(socket.gethostname()),
+        "target": printable(t),
         "target_type": ttype,
         "file_count": len(files),
         "total_bytes": total,
@@ -501,7 +560,7 @@ class Server:
         return self._req("POST", "/api/agent/commands/%s/progress" % cid, {"percent": percent, "message": message}, bearer=token, timeout=15)
 
     def certificate(self, token, cid, cert):
-        return self._req("POST", "/api/agent/commands/%s/certificate" % cid, {"certificate": cert}, bearer=token, timeout=60)
+        return self._req("POST", "/api/agent/commands/%s/certificate" % cid, {"certificate": cert}, bearer=token, timeout=300)
 
     def has(self, cert):
         """True only if the server confirms that it has exactly this certificate."""
@@ -654,6 +713,13 @@ class Runner:
                 self.upload_waiting()
             except ApiError as e:
                 if e.status == 401:
+                    new = load_json(STATE_FILE, {})
+                    if new.get("token") and new["token"] != self.token:      # enrolled again while this process was running
+                        log.info("This computer was enrolled again. Going on as %s.", new.get("agentId"))
+                        self.state, self.token, self.srv = new, new["token"], Server(new["server"], bool(new.get("allowHttp")))
+                        self.refused.clear()
+                        last_ok = None
+                        continue
                     log.error("This computer's enrollment was revoked on the server. Removing local credentials and stopping.")
                     try:
                         STATE_FILE.unlink()
