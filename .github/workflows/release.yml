@@ -1,4 +1,4 @@
-# When a version tag such as v2.1.0 is pushed: publishes the Docker images to GitHub's registry (ghcr.io)
+# When a version tag such as v0.9.0-beta or v1.0.0 is pushed: publishes the Docker images to GitHub's registry (ghcr.io)
 # and puts the Windows and Linux installers on the Releases page. Everything is tested first. No extra secrets are needed.
 name: Release
 
@@ -72,8 +72,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          prerelease=""; case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac   # v0.9.0-beta
           sha256sum SecureDataWipe-Agent-Setup.exe secure-data-wipe.deb > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Secure Data Wipe $GITHUB_REF_NAME" --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Secure Data Wipe $GITHUB_REF_NAME" --generate-notes $prerelease \
             SecureDataWipe-Agent-Setup.exe secure-data-wipe.deb SHA256SUMS.txt
 
   publish:
@@ -96,6 +97,7 @@ jobs:
         run: |
           version="$(node -p 'require("./secure-data-wipe/package.json").version')"
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in secure-data-wipe/package.json"; exit 1; }
+          node secure-data-wipe/scripts/check-version.js
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This tag is not on the main branch"; exit 1; }
       - name: Build the images and run all tests
         run: docker compose up --build --abort-on-container-exit --exit-code-from tests
@@ -112,7 +114,8 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"; owner="${GITHUB_REPOSITORY_OWNER,,}"
           for name in secure-data-wipe secure-data-wipe-chain; do
-            for tag in "$version" latest; do
+            tags="$version"; case "$version" in *-*) ;; *) tags="$tags latest" ;; esac   # a beta never becomes "latest"
+            for tag in $tags; do
               docker tag "$name:test" "ghcr.io/$owner/$name:$tag"
               docker push "ghcr.io/$owner/$name:$tag"
             done

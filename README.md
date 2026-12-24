@@ -4,7 +4,7 @@ Secure Data Wipe erases files and folders on a computer, proves it with a certif
 fingerprint on a blockchain registry so changes to a certificate can be detected later. In this release the registry is a
 local test chain that the server itself refills, so it does not yet prove anything independently of the server.
 
-> **Status: prototype.** It runs end to end, but it is not yet hardened for production use.
+> **Status: beta (0.9.0-beta).** It runs end to end, but it is not yet hardened for production use.
 > Read [Limitations](#limitations-read-before-relying-on-this) first.
 
 ## How it fits together
@@ -18,14 +18,14 @@ local test chain that the server itself refills, so it does not yet prove anythi
 
 | Part | What it is |
 |---|---|
-| `server/`, `public/` | Express API and the web console (single process, serves both) |
-| `contract/` | `WipeRegistry.sol` and its compiled ABI/bytecode |
+| `secure-data-wipe/server/`, `public/` | Express API and the web console (single process, serves both) |
+| `secure-data-wipe/contract/` | `WipeRegistry.sol` and its compiled ABI/bytecode |
 | `secure-data-wipe-agent/` | Desktop agent (`secure_data_wipe_agent.py`, GUI), service agent (`secure_data_wipe_headless.py`), install/uninstall scripts. Standard library only |
 | `installer/` | Builds and tests the desktop app's Windows installer and Linux package |
-| `deploy/` | `setup.sh`, systemd units, nginx configs, one-click upload script |
-| `Dockerfile`, `docker-compose.yml`, `docker.env.example` | Container build and the three-service stack (see [DOCKER.md](DOCKER.md)) |
-| `scripts/` | `selftest.js` (end-to-end test), `compile.js` (recompile the contract) |
-| `docs/` | Certificate JSON schema |
+| `secure-data-wipe/deploy/` | `setup.sh`, systemd units, nginx config, one-click upload script |
+| `Dockerfile`, `docker-compose.yml`, `docker.env.example`, `deploy/Caddyfile` | Container build and the three-service stack (see [DOCKER.md](DOCKER.md)) |
+| `secure-data-wipe/scripts/` | `selftest.js` (end-to-end test), `compile.js` (recompile the contract), `check-version.js` |
+| `secure-data-wipe/docs/` | Certificate JSON schema |
 
 The API is the only blockchain writer: no keys or tokens ever reach the browser.
 
@@ -88,9 +88,10 @@ updating, backups and a test checklist are in **[DOCKER.md](DOCKER.md)**.
 
 ### Run locally (development)
 
-Requires Node.js 22.13+.
+Requires Node.js 22.13+. Start in the server folder, in both terminals:
 
 ```bash
+cd secure-data-wipe
 npm install && npm --prefix chain install
 cp .env.example .env          # then edit it (see Configuration)
 npm run chain                 # terminal 1: local Hardhat chain on 127.0.0.1:8545
@@ -99,19 +100,20 @@ npm start                     # terminal 2: web UI + API on http://127.0.0.1:300
 
 On first start the contract is deployed automatically and three accounts are created (see below).
 
-### Install on an Ubuntu server
+### Install on an Ubuntu server without Docker
+
+Needs Node.js 22.13+ on the server.
 
 ```bash
-scp secure-data-wipe.zip ubuntu@<server-ip>:~
-ssh ubuntu@<server-ip>
-sudo apt-get install -y unzip && unzip secure-data-wipe.zip && cd secure-data-wipe
-bash deploy/setup.sh
+git clone https://github.com/<your-github-user>/secure-data-wipe.git
+cd secure-data-wipe/secure-data-wipe
+DOMAIN=wipe.example.org bash deploy/setup.sh      # your domain, needed for HTTPS
 ```
 
 `setup.sh` installs dependencies, creates `.env` with a random `JWT_SECRET`, installs and starts the `hardhat` and
 `secure-data-wipe-api` systemd services, points nginx (port 80) at the app and checks the blockchain connection.
 
-Update a running server from Windows: edit the `KEY` and `HOST` lines at the top of `deploy\deploy-to-server.bat`, then run it.
+Update a running server from Windows: edit the `KEY` and `HOST` lines at the top of `secure-data-wipe\deploy\deploy-to-server.bat`, then run it.
 
 ### Computers to be wiped
 
@@ -184,21 +186,16 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 | Agent downloads | `GET /agent/*` (installers, agent scripts) | **public** |
 | Legacy web wipe | `/api/wipe/*` | disabled unless `ENABLE_WEB_WIPE=true` |
 
-The certificate format is described in [`docs/certificate_schema.json`](docs/certificate_schema.json):
+The certificate format is described in [`certificate_schema.json`](secure-data-wipe/docs/certificate_schema.json):
 `certificate_hash` is the SHA-256 of the canonical JSON (sorted keys, no whitespace, UTF-8) of the certificate without that field.
 
 ## Testing
 
-`npm test` runs the security tests (no blockchain needed). The end-to-end self-test exercises login, RBAC, wiping, anchoring, verification, tamper detection and certificate ingest.
-It uses the legacy server-side wipe, so start the server with it enabled, a new `DATA_DIR`, and `ADMIN_PASSWORD`, `TECH_PASSWORD` and
-`AUDITOR_PASSWORD` set in both terminals:
+- `npm test` in `secure-data-wipe/` runs the security tests. No blockchain needed.
+- `test-local.bat` (Windows with Docker) runs everything: the security tests, the end-to-end self-test, and both real agents with
+  enrollment, remote wipe and signed certificates. On Linux and macOS use the commands at the top of `docker-compose.test.yml`.
 
-```bash
-ENABLE_WEB_WIPE=true npm start      # terminal 1 (with the chain running)
-npm run selftest                    # terminal 2
-```
-
-The remote wipe and agent channel are not yet covered by automated tests.
+GitHub Actions runs the same tests on every pull request, and builds and tests the installers. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Operations
 
@@ -226,7 +223,7 @@ Data lives in `data/securedatawipe.db` (SQLite, back it up). Configuration lives
   using real passwords. Agents refuse plain HTTP unless told otherwise.
 - **Agent signatures** show that a certificate came from a computer holding an enrolled agent's token. An administrator of that computer
   can read the token, so a signature is not proof against them.
-- The agents are Python scripts and need Python on each computer (3.8+ for the service agent, 3.11+ for the desktop agent).
+- The background agent needs Python 3.8+ on the computer. The Windows installer of the desktop app brings its own Python, and the Linux package installs it. Running the desktop app without an installer needs Python 3.10+.
 - "Code on computer: Off" lets an Admin start a destructive wipe with nobody approving on the machine. Use it knowingly.
 
 ## Security notes for contributors and deployers
@@ -234,11 +231,11 @@ Data lives in `data/securedatawipe.db` (SQLite, back it up). Configuration lives
 - Never commit `.env`, `agent_state.json` (it holds the computer's secret token), `agent_config.json`, `data/` or
   `certificates/`. They are in `.gitignore`.
 - If an agent token was ever committed or shared, revoke that agent in **Connected** and re-enroll it.
-- To report a vulnerability, contact the maintainers privately rather than opening a public issue.
+- To report a vulnerability, follow [SECURITY.md](SECURITY.md). Do not open a public issue.
 
-## Contributing and license
+## Contributing
 
-Contribution guidelines and the license will be added before the first public release.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

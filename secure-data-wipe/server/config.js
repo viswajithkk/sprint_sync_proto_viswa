@@ -13,7 +13,7 @@ const trustProxy = v => (/^\d+$/.test(v || "") ? Number(v) : v || "loopback");
 module.exports = {
   ROOT,
   trustProxy: trustProxy(e.TRUST_PROXY),
-  version: "2.1.0",
+  version: require("../package.json").version,
   port: Number(e.PORT) || 3000,
   host: e.HOST || "127.0.0.1",
   rpcUrl: e.RPC_URL || "http://127.0.0.1:8545",

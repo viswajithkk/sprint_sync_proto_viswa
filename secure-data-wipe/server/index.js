@@ -253,7 +253,7 @@ app.post("/api/certificates/ingest", A, WRITE, certJson, wrap(async (req, res) =
   if (!v.ok) throw httpError(422, "Certificate rejected: " + v.errors.slice(0, 5).join("; "));
   const agent = signingAgent(req.body.agentId, req.body.signature, c.certificate_hash);
   if (!agent) throw httpError(403, "This certificate is not signed by an enrolled computer. Add the device on the website, enroll this computer with its code, then submit it again from the app.");
-  if (req.user.app_agent !== agent.id) throw httpError(403, "Sign in in the app on the enrolled computer (version 2.6 or newer) to upload its certificates.");
+  if (req.user.app_agent !== agent.id) throw httpError(403, "Sign in in the app on the enrolled computer to upload its certificates.");
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(c.certificate_hash, c.certificate_id)) throw httpError(409, "This certificate is already registered");
   const deviceId = str(req.body.deviceId, 40) || str(c.device_id, 40) || str(c.hostname, 40);
   db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
@@ -346,7 +346,7 @@ function agentAuth(req, res, next) {
   db.prepare("UPDATE agents SET last_seen=?, offline_at=NULL WHERE id=?").run(now(), a.id);   // any call counts as a sign of life, also during a long wipe
   req.agent = a; next();
 }
-const NEED_LOGIN = "Nobody is signed in on this computer. Sign in in the app (version 2.6 or newer).";
+const NEED_LOGIN = "Nobody is signed in on this computer. Sign in in the app.";
 const revokeAgents = (deviceId, user, why) => { for (const a of db.prepare("SELECT id FROM agents WHERE device_id=? AND revoked=0").all(deviceId)) { db.prepare("UPDATE agents SET revoked=1 WHERE id=?").run(a.id); audit(user, "Agent revoked", `${a.id}: ${why}`); } };
 // A single-use code (valid 30 min) for the computer of one device; the agent exchanges it for its own secret token. A new code replaces an unused one.
 function enrollCode(deviceId, user) {

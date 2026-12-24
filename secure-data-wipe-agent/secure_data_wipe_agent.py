@@ -45,7 +45,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, ttk
 
-APP_VERSION = "2.7.1"
+APP_VERSION = "0.9.0-beta"
 HEARTBEAT_SECONDS = 10
 FROZEN = bool(getattr(sys, "frozen", False))                              # True in the installed Windows app
 APP_DIR = Path(sys.executable if FROZEN else __file__).resolve().parent   # the program itself

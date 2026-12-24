@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 AGENT=secure-data-wipe-agent
-VERSION="$(sed -n 's/^APP_VERSION = "\([0-9.]*\)"$/\1/p' "$AGENT/secure_data_wipe_agent.py")"
+VERSION="$(sed -n 's/^APP_VERSION = "\([0-9.]*\)\(-[a-z0-9.]*\)\{0,1\}"$/\1\2/p' "$AGENT/secure_data_wipe_agent.py" | sed 's/-/~/')"   # 0.9.0~beta sorts before 0.9.0
 [ -n "$VERSION" ] || { echo "APP_VERSION was not found in the agent" >&2; exit 1; }
 PKG="$(mktemp -d)"; trap 'rm -rf "$PKG"' EXIT
 chmod 755 "$PKG"
