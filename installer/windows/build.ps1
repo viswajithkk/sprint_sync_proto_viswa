@@ -11,8 +11,8 @@ if (-not $Iscc) {
   if (-not $Iscc) { throw 'Inno Setup 6 was not found. Install it from https://jrsoftware.org/isdl.php' }
 }
 $source = Get-Content -Raw -Encoding UTF8 (Join-Path $agent 'secure_data_wipe_agent.py')
-if ($source -notmatch 'APP_VERSION = "(\d+\.\d+\.\d+)"') { throw 'APP_VERSION was not found in the agent' }
-$version = $Matches[1]
+if ($source -notmatch 'APP_VERSION = "((\d+\.\d+\.\d+)(-[a-z0-9.]+)?)"') { throw 'APP_VERSION was not found in the agent' }
+$version = $Matches[1]; $number = $Matches[2]   # 0.9.0-beta and 0.9.0: Windows file details allow only numbers
 
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -21,7 +21,7 @@ $py = Join-Path $out 'venv\Scripts\python.exe'
 & $py -m pip install --quiet --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements.txt'); if ($LASTEXITCODE) { throw 'pip failed' }
 
 # Version details shown in the file's Properties window
-$v = ($version -split '\.') -join ', '
+$v = ($number -split '\.') -join ', '
 @"
 VSVersionInfo(
   ffi=FixedFileInfo(filevers=($v, 0), prodvers=($v, 0)),
@@ -36,5 +36,5 @@ VSVersionInfo(
   --distpath (Join-Path $out 'app') --workpath (Join-Path $out 'work') --specpath $out (Join-Path $agent 'secure_data_wipe_agent.py')
 if ($LASTEXITCODE) { throw 'PyInstaller failed' }
 
-& $Iscc /Qp "/DAppVersion=$version" (Join-Path $PSScriptRoot 'setup.iss'); if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+& $Iscc /Qp "/DAppVersion=$version" "/DAppNumber=$number" (Join-Path $PSScriptRoot 'setup.iss'); if ($LASTEXITCODE) { throw 'Inno Setup failed' }
 Get-Item (Join-Path $root 'dist\SecureDataWipe-Agent-Setup.exe') | ForEach-Object { "Built $($_.FullName) ($([math]::Round($_.Length / 1MB, 1)) MB), version $version" }

@@ -46,7 +46,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-APP_VERSION = "2.6.0-svc"
+APP_VERSION = "0.9.0-beta-svc"
 HEARTBEAT_SECONDS = 10
 CHUNK = 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent

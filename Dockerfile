@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build context = the repo root (the folder that contains secure-data-wipe/ and secure-data-wipe-agent/).
-#   docker build -t secure-data-wipe:2.1.0 .                              the API + web UI
-#   docker build --target chain -t secure-data-wipe-chain:2.1.0 .         the local dev blockchain (Hardhat)
+#   docker build -t secure-data-wipe:0.9.0-beta .                              the API + web UI
+#   docker build --target chain -t secure-data-wipe-chain:0.9.0-beta .         the local dev blockchain (Hardhat)
 # The base image is pinned by digest. To update it: docker pull node:22-bookworm-slim, then copy the new digest here.
 FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS base
 

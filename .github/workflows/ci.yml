@@ -38,6 +38,8 @@ jobs:
                   ast.parse(f.read(), name, feature_version=version)
               print("ok", name)
           PY
+      - name: One version everywhere
+        run: node secure-data-wipe/scripts/check-version.js
       - name: Website code
         run: for f in secure-data-wipe/public/*.js; do node --check "$f"; done
       - name: Linux scripts

@@ -1,4 +1,4 @@
-; Windows installer for the desktop agent. Built by build.ps1, which passes AppVersion.
+; Windows installer for the desktop agent. Built by build.ps1, which passes AppVersion and AppNumber.
 #ifndef AppVersion
   #error Run build.ps1 instead of compiling this file directly
 #endif
@@ -9,7 +9,7 @@ AppName=Secure Data Wipe
 AppVersion={#AppVersion}
 AppVerName=Secure Data Wipe {#AppVersion}
 AppPublisher=Secure Data Wipe
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppNumber}
 DefaultDirName={autopf}\Secure Data Wipe
 ; Installs for the current user, so it needs no administrator rights
 PrivilegesRequired=lowest
