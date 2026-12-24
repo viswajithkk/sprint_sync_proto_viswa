@@ -1,6 +1,7 @@
 {
   "name": "secure-data-wipe",
   "version": "2.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Secure file/folder wiping with blockchain-anchored erasure certificates",
   "main": "server/index.js",

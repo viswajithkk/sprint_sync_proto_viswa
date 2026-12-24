@@ -14,6 +14,7 @@ install -Dm644 "$AGENT/icon.png" "$PKG/usr/share/secure-data-wipe/icon.png"
 install -Dm644 "$AGENT/icon.png" "$PKG/usr/share/icons/hicolor/256x256/apps/secure-data-wipe.png"
 install -Dm644 installer/linux/secure-data-wipe.desktop "$PKG/usr/share/applications/secure-data-wipe.desktop"
 install -Dm755 installer/linux/secure-data-wipe "$PKG/usr/bin/secure-data-wipe"
+install -Dm644 LICENSE "$PKG/usr/share/doc/secure-data-wipe/copyright"
 install -Dm755 installer/linux/prerm "$PKG/DEBIAN/prerm"
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: secure-data-wipe
