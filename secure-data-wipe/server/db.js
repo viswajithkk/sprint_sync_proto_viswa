@@ -27,6 +27,11 @@ addColumn("agents", "session_version", "INTEGER");
 addColumn("agents", "session_until", "TEXT");
 addColumn("certificates", "submitted_by", "TEXT");
 addColumn("certificates", "agent_id", "TEXT");
+addColumn("certificates", "file_count", "INTEGER");                   // copies from the certificate, so that lists never read whole certificates
+addColumn("certificates", "total_bytes", "INTEGER");
+db.exec("UPDATE certificates SET file_count=json_extract(json,'$.file_count'), total_bytes=json_extract(json,'$.total_bytes') WHERE file_count IS NULL AND json_valid(json)");
+// Addresses from which a user has signed in before. Wrong guesses from elsewhere cannot lock them out there.
+db.exec("CREATE TABLE IF NOT EXISTS known_logins(user_id INTEGER NOT NULL, ip TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(user_id, ip))");
 const ZERO = "0".repeat(64);
 const auditRow = (prev, time, user, role, action, detail) => sha256(`${prev}|${time}|${user}|${role}|${action}|${detail}`);
 
@@ -36,19 +41,27 @@ const insAudit = db.transaction((user, action, detail) => {
   const prev = last ? last.hash : ZERO, time = now();
   const u = user && user.username ? user.username : "system", r = user && user.role ? user.role : "System";
   const d = String(detail || "").slice(0, 2000);
-  db.prepare("INSERT INTO audit(time,user,role,action,detail,prev_hash,hash) VALUES(?,?,?,?,?,?,?)")
-    .run(time, u, r, action, d, prev, auditRow(prev, time, u, r, action, d));
+  const hash = auditRow(prev, time, u, r, action, d);
+  const { lastInsertRowid } = db.prepare("INSERT INTO audit(time,user,role,action,detail,prev_hash,hash) VALUES(?,?,?,?,?,?,?)").run(time, u, r, action, d, prev, hash);
+  setMeta("audit_head", `${lastInsertRowid}:${hash}`);   // the chain alone cannot show that its newest entries were deleted
 });
 function audit(user, action, detail) { try { insAudit(user, action, detail); } catch (e) { console.error("audit failed", e); } }
 function verifyAudit() {
-  let prev = ZERO, n = 0;
+  let prev = ZERO, n = 0, seq = 0;
   for (const a of db.prepare("SELECT * FROM audit ORDER BY seq").iterate()) {
     if (a.prev_hash !== prev || a.hash !== auditRow(a.prev_hash, a.time, a.user, a.role, a.action, a.detail))
       return { ok: false, brokenAt: a.seq, checked: n };
-    prev = a.hash; n++;
+    prev = a.hash; seq = a.seq; n++;
   }
-  return { ok: true, checked: n };
+  if (getMeta("audit_head") !== `${seq}:${prev}`) return { ok: false, brokenAt: seq + 1, missing: true, checked: n };
+  return { ok: true, checked: n, latest: { seq, hash: prev } };
 }
 const getMeta = k => { const r = db.prepare("SELECT v FROM meta WHERE k=?").get(k); return r ? r.v : null; };
 const setMeta = (k, v) => db.prepare("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v);
+if (!getMeta("audit_head")) {   // a database from an older version
+  const last = db.prepare("SELECT seq,hash FROM audit ORDER BY seq DESC LIMIT 1").get(); setMeta("audit_head", last ? `${last.seq}:${last.hash}` : `0:${ZERO}`);
+}
+if (!getMeta("status_names_v2")) {   // "Wiped" used to be set by any certificate, also for a single file
+  db.prepare("UPDATE devices SET status='Files wiped' WHERE status='Wiped'").run(); setMeta("status_names_v2", now());
+}
 module.exports = { db, audit, verifyAudit, getMeta, setMeta };

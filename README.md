@@ -50,8 +50,9 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Dry-run scan, typed confirmation phrase (`WIPE 12 FILES`) and a final dialog before anything is touched.
 - Overwrite with read-back verification. Files are deleted only after **every** file has been overwritten and verified.
 - Methods: DoD-style 3-pass (00, FF, random), NIST 800-88 Clear (1-pass zeros), Random 3-pass.
-- Refuses drive roots, Windows/Program Files/ProgramData, your whole profile folder, its own folder, and links/junctions.
+- Refuses drive roots, Windows/Program Files/ProgramData, the whole home folder of any user, its own folder, links/junctions, and folders in which another drive or network share is mounted.
 - Checks every file first: if one is in use or has a second name elsewhere (hard link), nothing in that target is erased.
+- Refuses a target with too many files for one certificate (more than about 60,000), before anything is erased. Erase the folders inside it one by one.
 - Works offline: certificates wait on the computer until they are uploaded. Once the server has one, its file is deleted from the computer.
 
 **Unattended service agent (Windows + Linux)**
@@ -106,8 +107,8 @@ On first start the contract is deployed automatically and three accounts are cre
 Needs Node.js 22.13+ on the server.
 
 ```bash
-git clone https://github.com/<your-github-user>/secure-data-wipe.git
-cd secure-data-wipe/secure-data-wipe
+git clone https://github.com/viswajithkk/sprint_sync_proto_viswa.git
+cd sprint_sync_proto_viswa/secure-data-wipe
 DOMAIN=wipe.example.org bash deploy/setup.sh      # your domain, needed for HTTPS
 ```
 
@@ -119,8 +120,9 @@ Update a running server from Windows: edit the `KEY` and `HOST` lines at the top
 ### Computers to be wiped
 
 - **Remote, for IT teams (recommended):** Admin → Devices → **Add device**, then run the command shown for Windows or Linux. See [DOCKER.md](DOCKER.md#3-virtual-machines-as-the-computers-to-be-wiped).
-  Without Docker, copy the files from `secure-data-wipe-agent/` into `secure-data-wipe/agent-dist/` so the server can serve them at `/agent/`.
-- **Desktop app, technician at the keyboard:** install it from the project's Releases page.
+  The server offers the agent files at `/agent/`. Without Docker it takes them from `secure-data-wipe-agent/` next to it, or from `secure-data-wipe/agent-dist/`.
+- **Desktop app, technician at the keyboard:** install it from the project's [Releases page](https://github.com/viswajithkk/sprint_sync_proto_viswa/releases).
+  Until the first release is published there, build the installer yourself with the scripts in `installer/`.
   - Windows 10/11: run `SecureDataWipe-Agent-Setup.exe`, then open **Secure Data Wipe** from the Start menu or search. Uninstall it under Settings > Apps.
   - Ubuntu 22.04+ / Debian 12+: `sudo apt install ./secure-data-wipe.deb`, then open it from the app menu or run `secure-data-wipe`. Remove it with `sudo apt remove secure-data-wipe`.
 
@@ -131,6 +133,7 @@ To enroll a computer: Admin → Devices → **Add device** → enter the code in
 
 `admin`, `tech` and `auditor` are created the first time the database is created. Set their `*_PASSWORD` variables in `.env` before the
 first start, or leave them empty: random temporary passwords are then printed once in the server log and must be changed at first login.
+A password that an Admin sets for somebody else is temporary too.
 
 | Capability | Admin | Technician | Auditor |
 |---|:-:|:-:|:-:|
@@ -163,6 +166,11 @@ For each certificate the registry stores: the **SHA-256 certificate fingerprint*
 they stay in the certificate JSON in the server database. Treat device and operator IDs as public if you point
 `RPC_URL` at a public network.
 
+## What the device status means
+
+A certificate proves which files were erased, not that nothing else is on the device. So the status is **Files wiped** after any certificate
+with at least one file, and **Data drives wiped** only after a remote wipe of all data drives in which nothing was skipped. The Windows drive is never included.
+
 ## API summary
 
 All JSON. Send `Authorization: Bearer <token>` except on public routes.
@@ -176,7 +184,7 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 | Devices | `GET /api/devices[/:id]` | any user |
 | | `POST /api/devices` | Admin |
 | | `DELETE /api/devices/:id` | Admin |
-| Certificates | `GET /api/certificates[/:id]` | any user |
+| Certificates | `GET /api/certificates[/:id]` (list: `?q=`, `?limit=`, `?offset=`) | any user |
 | | `POST /api/certificates/ingest` (signed by an enrolled agent, with a sign-in from that computer) | Admin, Technician |
 | Verification | `GET /api/verify/:ref`, `POST /api/verify` | **public** |
 | Stats, chain | `GET /api/stats`, `GET /api/blockchain` | any user |
@@ -224,6 +232,8 @@ Data lives in `data/securedatawipe.db` (SQLite, back it up). Configuration lives
   using real passwords. Agents refuse plain HTTP unless told otherwise.
 - **Agent signatures** show that a certificate came from a computer holding an enrolled agent's token. An administrator of that computer
   can read the token, so a signature is not proof against them.
+- The audit check finds changed, removed and cut-off entries. Somebody who can write to the database file could still rewrite the whole log: note down the newest
+  entry's fingerprint that the check shows, or keep backups, to compare.
 - The background agent needs Python 3.8+ on the computer. The Windows installer of the desktop app brings its own Python, and the Linux package installs it. Running the desktop app without an installer needs Python 3.10+.
 - "Code on computer: Off" lets an Admin start a destructive wipe with nobody approving on the machine. Use it knowingly.
 

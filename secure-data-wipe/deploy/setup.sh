@@ -25,6 +25,8 @@ fi
 chmod 600 .env
 sudo chown -R "$RUN_USER":"$RUN_USER" "$APP_DIR"
 
+[ -f agent-dist/install.sh ] || [ -f ../secure-data-wipe-agent/install.sh ] || echo "WARNING: the agent files are missing, so the install commands on the website will not work. Copy secure-data-wipe-agent/ next to this folder."
+
 echo "==> Installing systemd services (replaces the old hardhat/secure-data-wipe-api units)"
 sudo systemctl stop secure-data-wipe-api hardhat 2>/dev/null || true
 for u in hardhat secure-data-wipe-api; do

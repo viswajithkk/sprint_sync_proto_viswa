@@ -57,8 +57,8 @@ jobs:
       - name: Known vulnerabilities in the API packages
         run: npm audit --omit=dev --audit-level=high
         working-directory: secure-data-wipe
-      - name: Known vulnerabilities in the test blockchain (report only, it has an open issue without a fix)
-        run: npm audit --audit-level=high || echo "::warning::The test blockchain packages have known vulnerabilities"
+      - name: Known vulnerabilities in the test blockchain
+        run: npm audit --audit-level=high
         working-directory: secure-data-wipe/chain
 
   node:
@@ -93,6 +93,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - name: Safety checks of both agents on Windows
+        env:
+          BASE: http://127.0.0.1:9   # these tests need no server
+        run: python secure-data-wipe-agent/test_agents.py Engine
       - name: Build the installer
         shell: pwsh
         run: ./installer/windows/build.ps1

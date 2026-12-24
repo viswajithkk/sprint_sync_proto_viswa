@@ -37,7 +37,7 @@ Docker Desktop hides client IPs behind its own gateway, so all browsers share on
 3. Install Docker and get the code:
    ```bash
    curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER && newgrp docker
-   git clone https://github.com/<your-github-user>/secure-data-wipe.git && cd secure-data-wipe
+   git clone https://github.com/viswajithkk/sprint_sync_proto_viswa.git && cd sprint_sync_proto_viswa
    cp docker.env.example .env && nano .env
    docker compose up -d --build
    ```
@@ -48,13 +48,33 @@ Small instance (1 GB) runs out of memory while building? Build on your laptop an
 ```bash
 docker compose build                                                    # on the laptop
 docker save secure-data-wipe:local secure-data-wipe-chain:local | gzip | ssh ubuntu@<ip> 'gunzip | docker load'
-ssh ubuntu@<ip> 'cd secure-data-wipe && docker compose up -d --no-build'
+ssh ubuntu@<ip> 'cd sprint_sync_proto_viswa && docker compose up -d --no-build'
 ```
+
+## 2b. Inside a company network (private address, with HTTPS)
+
+Computers reach the server only from that network or through its VPN. A private address such as `10.0.0.5` cannot get a public certificate,
+so Caddy makes one with its own local authority. Browsers and agents refuse it until the authority's **root certificate** is installed on each computer. Do that once:
+
+1. Set `SITE_ADDRESS=10.0.0.5` (no `http://`, leave `TLS_MODE=auto`) in `.env` and run `docker compose up -d`.
+2. Copy the root certificate out of the container:
+   ```bash
+   docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt secure-data-wipe-root.crt
+   ```
+3. Install it on every computer, **before** the agent. Send the file over a channel you trust, not from the server's own website.
+   - Windows, one computer (as Administrator): `certutil -addstore -f Root secure-data-wipe-root.crt`
+   - Windows, whole domain: Group Policy > Computer Configuration > Policies > Windows Settings > Security Settings > Public Key Policies > Trusted Root Certification Authorities.
+   - Ubuntu / Debian: `sudo cp secure-data-wipe-root.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates`
+4. Install and enroll the agent with `https://10.0.0.5` as usual.
+
+Anyone who has the authority's private key could imitate any website to these computers. It stays in the `caddy_data` volume: protect that server and its backups.
+`docker compose down -v` deletes the volume, and then every computer needs the new root certificate. If your company has its own certificate authority or a public domain name
+with DNS validation, use a certificate from there instead.
 
 ## 3. Virtual machines as the computers to be wiped
 
-The VM must be able to reach the server's address (**not** `localhost`). For a closed test network without a domain, set
-`SITE_ADDRESS=http://<LAN IP>`; the install commands shown on the website then include `SDW_ALLOW_HTTP=1`.
+The VM must be able to reach the server's address (**not** `localhost`). For a server with a private address, see [2b](#2b-inside-a-company-network-private-address-with-https). For a closed test network without any
+encryption, set `SITE_ADDRESS=http://<LAN IP>`; the install commands shown on the website then include `SDW_ALLOW_HTTP=1`.
 On a Windows host, allow Docker through the firewall when asked. Use bridged networking, or NAT with the host's IP.
 
 1. On the website (Admin): **Devices → Add device**. You get the code at once. The serial number is what you type to confirm a wipe.

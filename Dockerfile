@@ -13,7 +13,7 @@ ENV HOME=/tmp
 WORKDIR /chain
 COPY secure-data-wipe/chain/package.json secure-data-wipe/chain/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY secure-data-wipe/chain/hardhat.config.js ./
+COPY secure-data-wipe/chain/hardhat.config.js LICENSE ./
 USER node
 EXPOSE 8545
 CMD ["node_modules/.bin/hardhat", "node", "--hostname", "0.0.0.0"]
@@ -31,7 +31,7 @@ RUN npm ci --omit=dev --no-audit --no-fund
 FROM deps AS test
 # The desktop agent has a window, so its test needs a virtual screen
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3-tk xvfb xauth \
+ && apt-get install -y --no-install-recommends python3-tk xvfb xauth openssl \
  && rm -rf /var/lib/apt/lists/*
 ENV HOME=/tmp
 COPY secure-data-wipe/server ./server
@@ -57,7 +57,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 
 COPY --from=deps /build/node_modules ./node_modules
-COPY secure-data-wipe/package.json ./
+COPY secure-data-wipe/package.json LICENSE ./
 COPY secure-data-wipe/server ./server
 COPY secure-data-wipe/public ./public
 COPY secure-data-wipe/contract ./contract

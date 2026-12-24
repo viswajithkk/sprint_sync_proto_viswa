@@ -75,6 +75,14 @@ Invoke-Icacls $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:
 $extra = (Get-Acl -LiteralPath $dir).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin $trusted }
 if ($extra) { throw "$dir grants access to other accounts ($($extra.IdentityReference.Value -join ', ')). Delete it and run this again." }
 if (Get-ChildItem -LiteralPath $dir -Force) { Invoke-Icacls "$dir\*" /reset /T /L }
+
+# Enrolling again: an old process must not run while its enrollment is replaced
+$old = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+if ($old) {
+  Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*secure_data_wipe_headless.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+try {
 Invoke-WebRequest -UseBasicParsing -Uri "$server/agent/secure_data_wipe_headless.py" -OutFile $script
 
 Write-Host "==> Enrolling with $server"
@@ -82,6 +90,10 @@ $enrollArgs = @('-I', $script, 'enroll', '--server', $server, '--code', $code)
 if ($allowHttp) { $enrollArgs += '--allow-http' }
 & $py @enrollArgs
 if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed (wrong, used or expired code, or the server is not reachable from this computer).' }
+} catch {
+  if ($old) { Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue }   # as it was
+  throw
+}
 
 Write-Host '==> Registering the background task (runs as SYSTEM at startup, restarts on failure)'
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue

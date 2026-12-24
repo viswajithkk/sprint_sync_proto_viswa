@@ -1,4 +1,4 @@
-const express = require("express"), path = require("path"), os = require("os"), crypto = require("crypto");
+const express = require("express"), path = require("path"), os = require("os"), fs = require("fs"), crypto = require("crypto");
 const cfg = require("./config");
 const { db, audit, verifyAudit } = require("./db");
 const { httpError, wrap, uid, now } = require("./util");
@@ -19,7 +19,16 @@ app.use((req, res, next) => {
   next();
 });
 // Routes that take a certificate read their own larger body, after the rate limit or the login check.
-const smallJson = express.json({ limit: "100kb" }), publicCertJson = express.json({ limit: "2mb" }), certJson = express.json({ limit: "8mb" });
+const smallJson = express.json({ limit: "100kb" }), publicCertJson = express.json({ limit: "2mb" }), certJson = express.json({ limit: "64mb" });
+// Anyone may check a certificate file. Large ones cost memory, so only a few at a time, and only with their size given in advance.
+let bigChecks = 0;
+function publicCert(req, res, next) {
+  if (!(Number(req.headers["content-length"]) > 2 * 1048576)) return publicCertJson(req, res, next);
+  count(`verify-big|${req.ip}`, 10);
+  if (bigChecks >= 2) throw httpError(503, "The server is busy with other large certificates. Try again shortly.");
+  bigChecks++; res.once("close", () => { bigChecks--; });
+  certJson(req, res, next);
+}
 const LARGE_BODY = [/^\/api\/verify\/?$/i, /^\/api\/certificates\/ingest\/?$/i, /^\/api\/agent\/commands\/[^/]+\/certificate\/?$/i];
 app.use((req, res, next) => (LARGE_BODY.some(r => r.test(req.path)) ? next() : smallJson(req, res, next)));
 
@@ -30,6 +39,7 @@ function count(key, max) {
   let h = hits.get(key); if (!h || h.reset < t) { h = { n: 0, reset: t + 300000 }; hits.set(key, h); }
   if (++h.n > max) throw httpError(429, "Too many requests. Try again in a few minutes.");
 }
+const uncount = key => { const h = hits.get(key); if (h && h.n) h.n--; };   // it was not a wrong guess after all
 const limiter = (name, max) => (req, res, next) => { count(`${name}|${req.ip}`, max); next(); };
 setInterval(() => { const t = Date.now(); for (const [k, h] of hits) if (h.reset < t) hits.delete(k); }, 60000).unref();
 
@@ -45,12 +55,19 @@ app.get("/api/health", wrap(async (req, res) => {
 app.get("/api/config", (req, res) => res.json({ organization: cfg.org, version: cfg.version, methods: Object.entries(cert.METHODS).map(([id, m]) => ({ id, label: m.label })) }));
 
 // ================= auth =================
-async function checkLogin(req) {
+// enrolled: the request came with an enrolled computer's secret token, so it is not from a stranger.
+async function checkLogin(req, enrolled = false) {
   const username = str(req.body && req.body.username, 60), password = String((req.body && req.body.password) || "");
-  count(`login-user|${username.toLowerCase()}`, 100);   // guesses at one account spread over many addresses
   const u = db.prepare("SELECT * FROM users WHERE username=? AND active=1").get(username);
+  // Limits wrong guesses at one account spread over many addresses. Where the user signed in before, only the limit per address counts:
+  // otherwise anybody could lock the user out.
+  const key = `login-user|${username.toLowerCase()}`, known = enrolled || (u && db.prepare("SELECT 1 FROM known_logins WHERE user_id=? AND ip=? AND at>?").get(u.id, req.ip, new Date(Date.now() - 90 * 86400000).toISOString()));
+  if (!known) count(key, 100);
   const good = await auth.compare(password, u ? u.password_hash : auth.DUMMY_HASH);
   if (!u || !good) { audit({ username: username || "?", role: "-" }, "Login failed", req.ip); throw httpError(401, "Invalid username or password"); }
+  if (!known) uncount(key);
+  uncount(`login|${req.ip}`);
+  db.prepare("INSERT INTO known_logins(user_id,ip,at) VALUES(?,?,?) ON CONFLICT(user_id,ip) DO UPDATE SET at=excluded.at").run(u.id, req.ip, now());
   return u;
 }
 app.post("/api/auth/login", limiter("login", 20), wrap(async (req, res) => {
@@ -78,8 +95,8 @@ app.post("/api/users", A, ADMIN, (req, res) => {
   if (!name) throw httpError(400, "Name is required");
   if (!auth.ROLES.includes(b.role)) throw httpError(400, "Invalid role");
   auth.checkNewPassword(b.password);
-  if (db.prepare("SELECT 1 FROM users WHERE username=?").get(username)) throw httpError(409, "Username already exists");
-  const r = db.prepare("INSERT INTO users(username,name,role,password_hash,created_at) VALUES(?,?,?,?,?)").run(username, name, b.role, auth.hashPw(b.password), now());
+  if (db.prepare("SELECT 1 FROM users WHERE username=? COLLATE NOCASE").get(username)) throw httpError(409, "Username already exists");
+  const r = db.prepare("INSERT INTO users(username,name,role,password_hash,must_change,created_at) VALUES(?,?,?,?,1,?)").run(username, name, b.role, auth.hashPw(b.password), now());
   audit(req.user, "User created", `${username} (${b.role})`);
   res.status(201).json(auth.pub(db.prepare("SELECT * FROM users WHERE id=?").get(r.lastInsertRowid)));
 });
@@ -91,8 +108,10 @@ app.patch("/api/users/:id", A, ADMIN, (req, res) => {
   if (!auth.ROLES.includes(role)) throw httpError(400, "Invalid role");
   if (u.id === req.user.id && (!active || role !== "Admin")) throw httpError(400, "You cannot deactivate or demote your own account");
   if (b.password !== undefined) auth.checkNewPassword(b.password);
-  db.prepare("UPDATE users SET name=?, role=?, active=?, password_hash=?, token_version=token_version+? WHERE id=?")
-    .run(b.name !== undefined ? str(b.name, 80) || u.name : u.name, role, active, b.password ? auth.hashPw(b.password) : u.password_hash, b.password ? 1 : 0, u.id);
+  db.prepare("UPDATE users SET name=?, role=?, active=?, password_hash=?, must_change=?, token_version=token_version+? WHERE id=?")
+    .run(b.name !== undefined ? str(b.name, 80) || u.name : u.name, role, active, b.password ? auth.hashPw(b.password) : u.password_hash,
+      b.password && u.id !== req.user.id ? 1 : u.must_change,        // only the user may know the password in the end
+      b.password || (u.active && !active) ? 1 : 0, u.id);            // sign-ins from before a reset or a block never work again
   audit(req.user, "User updated", `${u.username}${b.password ? " (password reset)" : ""}`);
   res.json(auth.pub(db.prepare("SELECT * FROM users WHERE id=?").get(u.id)));
 });
@@ -114,6 +133,8 @@ app.post("/api/devices", A, ADMIN, (req, res) => {
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(id)) throw httpError(400, "Device ID: letters, digits . _ - only");
   if (!serial || !model) throw httpError(400, "Serial number and model are required");
   if (db.prepare("SELECT 1 FROM devices WHERE id=?").get(id)) throw httpError(409, "Device ID already exists");
+  const same = db.prepare("SELECT id FROM devices WHERE serial=? COLLATE NOCASE").get(serial);   // the serial number confirms a remote wipe, so it must name one device
+  if (same) throw httpError(409, `Device ${same.id} already has this serial number`);
   const status = ["Ready", "Pending Review"].includes(b.status) ? b.status : "Ready";
   const enrollment = db.transaction(() => {
     db.prepare("INSERT INTO devices(id,serial,model,storage,department,status,created_at) VALUES(?,?,?,?,?,?,?)").run(id, serial, model, str(b.storage, 60), str(b.department, 80), status, now());
@@ -198,9 +219,7 @@ async function execJob(id, user, dev, t, method) {
     c.certificate_hash = cert.hashOf(c);
     const v = await validateTrusted(c);
     if (!v.ok) throw new Error("Self-validation failed: " + v.errors.join("; "));
-    db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at) VALUES(?,?,?,?,?,?,?,?,?)")
-      .run(c.certificate_id, dev.id, c.certificate_hash, c.algorithm, c.operator_id, "server", JSON.stringify(c), "pending", c.completed_at);
-    db.prepare("UPDATE devices SET status='Wiped' WHERE id=?").run(dev.id);
+    storeCertificate(c, { deviceId: dev.id, operator: c.operator_id, source: "server" });
     upd({ message: "Recording proof on blockchain", certificate_id: c.certificate_id });
     const ok = await anchorOne(c.certificate_id);
     upd({ status: "completed", progress: 100, ended_at: now(), message: ok ? "Completed and anchored on blockchain" : "Wiped. Blockchain anchoring pending (will retry automatically)" });
@@ -214,8 +233,15 @@ async function execJob(id, user, dev, t, method) {
 }
 
 // ================= certificates =================
+// A certificate proves which files were erased, not that nothing else is on the device. The device status says exactly that.
+const FILES_WIPED = "Files wiped", DRIVES_WIPED = "Data drives wiped";
+const storeCertificate = db.transaction((c, { deviceId, operator, source, submittedBy = null, agentId = null }) => {
+  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id,file_count,total_bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    .run(c.certificate_id, deviceId, c.certificate_hash, c.algorithm, operator, source, JSON.stringify(c), "pending", c.completed_at, submittedBy, agentId, c.file_count, c.total_bytes);
+  if (c.file_count > 0) db.prepare("UPDATE devices SET status=? WHERE id=? AND status<>?").run(FILES_WIPED, deviceId, DRIVES_WIPED);
+});
 async function anchorOne(certId) {
-  const row = db.prepare("SELECT * FROM certificates WHERE id=?").get(certId);
+  const row = db.prepare("SELECT id,device_id,hash,algorithm,operator_id FROM certificates WHERE id=?").get(certId);
   if (!row) return false;
   try {
     const r = await chain.anchor({ deviceId: row.device_id, logHash: row.hash, algorithm: row.algorithm || "unknown", operatorId: row.operator_id || "unknown", status: "SUCCESS" });
@@ -233,7 +259,15 @@ async function reconcile() { // heal after blockchain restarts + retry pending a
   } catch (e) { /* chain down; try again later */ } finally { reconciling = false; }
 }
 const pubCert = r => ({ id: r.id, device_id: r.device_id, hash: r.hash, algorithm: r.algorithm, operator_id: r.operator_id, submitted_by: r.submitted_by, agent_id: r.agent_id, source: r.source, anchor_status: r.anchor_status, tx_hash: r.tx_hash, block_number: r.block_number, contract_address: r.contract_address, issued_at: r.issued_at });
-app.get("/api/certificates", A, (req, res) => res.json(db.prepare("SELECT * FROM certificates ORDER BY issued_at DESC LIMIT 500").all().map(pubCert)));
+const CERT_COLS = "id,device_id,hash,algorithm,operator_id,submitted_by,agent_id,source,anchor_status,tx_hash,block_number,contract_address,issued_at";   // everything but the certificate itself, which can be large
+// Newest first. ?q= searches all certificates, ?offset= and ?limit= (at most 500) read the next ones. X-Total-Count says how many match.
+app.get("/api/certificates", A, (req, res) => {
+  const num = (v, d, max) => (/^\d{1,9}$/.test(v || "") ? Math.min(Number(v), max) : d), q = str(req.query.q, 100);
+  const where = q ? `WHERE ${["id", "device_id", "operator_id", "algorithm", "hash", "tx_hash"].map(k => `${k} LIKE @q ESCAPE '\\'`).join(" OR ")}` : "";
+  const p = q ? { q: `%${q.replace(/[\\%_]/g, "\\$&")}%` } : {};
+  res.set("X-Total-Count", String(db.prepare(`SELECT COUNT(*) c FROM certificates ${where}`).get(p).c));
+  res.json(db.prepare(`SELECT ${CERT_COLS} FROM certificates ${where} ORDER BY issued_at DESC, id LIMIT @limit OFFSET @offset`).all({ ...p, limit: num(req.query.limit, 500, 500), offset: num(req.query.offset, 0, 1e9) }).map(pubCert));
+});
 app.get("/api/certificates/:id", A, (req, res) => {
   const r = db.prepare("SELECT * FROM certificates WHERE id=?").get(req.params.id);
   if (!r) throw httpError(404, "Certificate not found");
@@ -261,13 +295,10 @@ app.post("/api/certificates/ingest", A, WRITE, certJson, wrap(async (req, res) =
   const deviceId = agent.device_id;   // the enrollment decides, never the certificate or the request
   sameDevice(deviceId, req.body.deviceId); sameDevice(deviceId, c.device_id);
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(c.certificate_hash, c.certificate_id)) throw httpError(409, "This certificate is already registered");
-  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-    .run(c.certificate_id, deviceId, c.certificate_hash, c.algorithm, req.user.username, "agent", JSON.stringify(c), "pending", c.completed_at, req.user.username, agent.id);
-  const dev = db.prepare("SELECT 1 FROM devices WHERE id=?").get(deviceId);
-  if (dev) db.prepare("UPDATE devices SET status='Wiped' WHERE id=?").run(deviceId);
+  storeCertificate(c, { deviceId, operator: req.user.username, source: "agent", submittedBy: req.user.username, agentId: agent.id });
   const ok = await anchorOne(c.certificate_id);
   audit(req.user, "Agent certificate ingested", `${c.certificate_id} device=${deviceId} agent=${agent.id} anchored=${ok}${c.operator_id !== req.user.username ? ` operator named in certificate="${str(c.operator_id, 60)}"` : ""}`);
-  res.status(201).json(pubCert(db.prepare("SELECT * FROM certificates WHERE id=?").get(c.certificate_id)));
+  res.status(201).json(pubCert(db.prepare(`SELECT ${CERT_COLS} FROM certificates WHERE id=?`).get(c.certificate_id)));
 }));
 
 // ================= verification (public) =================
@@ -296,7 +327,7 @@ app.get("/api/verify/:ref", limiter("verify", 60), wrap(async (req, res) => {
   const c = JSON.parse(r.json);
   res.json({ ...(await verifyCertificate(c)), certificate: pubCert(r), summary: { certificate_id: c.certificate_id, device_id: r.device_id, algorithm: c.algorithm, operator_id: c.operator_id, completed_at: c.completed_at, file_count: c.file_count, total_bytes: c.total_bytes } });
 }));
-app.post("/api/verify", limiter("verify", 60), publicCertJson, wrap(async (req, res) => { // verify an uploaded certificate file independently of our DB
+app.post("/api/verify", limiter("verify", 60), publicCert, wrap(async (req, res) => { // verify an uploaded certificate file independently of our DB
   const c = req.body && req.body.certificate;
   if (!c || typeof c !== "object") throw httpError(400, "Provide the certificate JSON in { certificate }");
   const out = await verifyCertificate(c);
@@ -307,7 +338,7 @@ app.post("/api/verify", limiter("verify", 60), publicCertJson, wrap(async (req, 
 app.get("/api/stats", A, wrap(async (req, res) => {
   const n = sql => db.prepare(sql).get().c;
   res.json({
-    devices: n("SELECT COUNT(*) c FROM devices"), wiped: n("SELECT COUNT(*) c FROM devices WHERE status='Wiped'"),
+    devices: n("SELECT COUNT(*) c FROM devices"), wiped: n("SELECT COUNT(*) c FROM devices WHERE status IN ('Files wiped','Data drives wiped')"),
     certificates: n("SELECT COUNT(*) c FROM certificates"), anchored: n("SELECT COUNT(*) c FROM certificates WHERE anchor_status='anchored'"),
     pending: n("SELECT COUNT(*) c FROM certificates WHERE anchor_status='pending'"), jobsRunning: n("SELECT COUNT(*) c FROM jobs WHERE status IN ('queued','running')"),
     blockchain: await chain.status()
@@ -366,11 +397,13 @@ app.post("/api/agents/enroll-code", A, ADMIN, (req, res) => {
   if (!db.prepare("SELECT 1 FROM devices WHERE id=?").get(dev)) throw httpError(404, "Device not found");
   res.status(201).json(enrollCode(dev, req.user));
 });
-app.post("/api/agent/enroll", limiter("enroll", 10), (req, res) => {
+app.post("/api/agent/enroll", (req, res) => {
+  const key = `enroll|${req.ip}`; count(key, 10);   // wrong codes only: a whole office can share one address
   const b = req.body || {};
   let code = str(b.code, 20).toUpperCase().replace(/[\s-]/g, ""); code = code.slice(0, 4) + "-" + code.slice(4);
   const row = db.prepare("SELECT * FROM enroll_codes WHERE code_hash=?").get(sha(code));
   if (!row || row.used_at || row.expires_at < now()) { audit({ username: "agent", role: "-" }, "Agent enrollment refused", req.ip); throw httpError(403, "Invalid, used or expired enrollment code"); }
+  uncount(key);
   const token = crypto.randomBytes(32).toString("hex"), id = uid("AGT");
   db.transaction(() => {
     if (!db.prepare("UPDATE enroll_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL").run(now(), row.code_hash).changes) throw httpError(403, "Code already used");
@@ -384,7 +417,7 @@ app.post("/api/agent/enroll", limiter("enroll", 10), (req, res) => {
 const isService = version => (/-svc$/.test(str(version, 20)) ? 1 : 0);
 // Sign-in in the desktop app. The computer's own token is needed too, so only an enrolled computer can do this.
 app.post("/api/agent/login", limiter("login", 20), agentAuth, wrap(async (req, res) => {
-  let u; try { u = await checkLogin(req); } catch (e) { throw e.status === 401 ? httpError(403, e.message) : e; }   // 401 is kept for a revoked computer
+  let u; try { u = await checkLogin(req, true); } catch (e) { throw e.status === 401 ? httpError(403, e.message) : e; }   // 401 is kept for a revoked computer
   if (u.must_change) throw httpError(403, "Log in on the website first and choose your own password.");
   if (!APP_ROLES.includes(u.role)) throw httpError(403, "Auditor accounts are read-only. Use a Technician or Admin account.");
   const sid = crypto.randomBytes(16).toString("hex"), until = new Date(Date.now() + auth.SESSION_HOURS * 3600000).toISOString();
@@ -525,9 +558,7 @@ app.post("/api/agent/commands/:id/certificate", agentAuth, certJson, wrap(async 
   storable(k); if (req.agent.device_id) sameDevice(req.agent.device_id, k.device_id);
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(k.certificate_hash, k.certificate_id)) throw httpError(409, "Already registered");
   const dev = req.agent.device_id || str(req.agent.hostname, 40) || req.agent.id;
-  db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-    .run(k.certificate_id, dev, k.certificate_hash, k.algorithm, `${c.requested_by} (remote)`, "remote", JSON.stringify(k), "pending", k.completed_at, c.requested_by, req.agent.id);
-  if (req.agent.device_id) db.prepare("UPDATE devices SET status='Wiped' WHERE id=?").run(req.agent.device_id);
+  storeCertificate(k, { deviceId: dev, operator: `${c.requested_by} (remote)`, source: "remote", submittedBy: c.requested_by, agentId: req.agent.id });
   const ok = await anchorOne(k.certificate_id);
   const ids = JSON.parse(db.prepare("SELECT certificate_ids FROM commands WHERE id=?").get(c.id).certificate_ids);   // read again: another one may have arrived meanwhile
   db.prepare("UPDATE commands SET certificate_ids=?, updated_at=? WHERE id=?").run(JSON.stringify([...ids, k.certificate_id]), now(), c.id);
@@ -541,6 +572,7 @@ app.post("/api/agent/commands/:id/result", agentAuth, (req, res) => {
   const result = { skipped, note: "The Windows system drive is never wiped by the agent. Whole-disk erasure needs MDM or boot media." };
   const msg = str(b.message, 300) || (status === "completed" ? "Completed" : "Failed");
   db.prepare("UPDATE commands SET status=?, progress=?, finished_at=?, updated_at=?, message=?, result=? WHERE id=?").run(status, status === "completed" ? 100 : c.progress, t, t, msg, JSON.stringify(result), c.id);
+  if (status === "completed" && c.scope === "data_drives" && !skipped.length) db.prepare("UPDATE devices SET status=? WHERE id=?").run(DRIVES_WIPED, req.agent.device_id);
   audit({ username: c.requested_by, role: "Admin" }, status === "completed" ? "Remote wipe completed" : "Remote wipe FAILED", `${c.id}: ${msg} (${JSON.parse(c.certificate_ids).length} certificate(s), ${skipped.length} skipped)`);
   res.json({ ok: true });
 });
@@ -548,9 +580,8 @@ app.post("/api/agent/commands/:id/result", agentAuth, (req, res) => {
 // ================= logs (wipe events + activity, filterable) =================
 app.get("/api/logs", A, READ_AUDIT, (req, res) => {
   const q = str(req.query.q, 100).toLowerCase(), kind = str(req.query.kind, 20), out = [];
-  if (kind !== "activity") for (const c of db.prepare("SELECT id,device_id,algorithm,operator_id,source,anchor_status,issued_at,json FROM certificates ORDER BY issued_at DESC LIMIT 500").all()) {
-    const j = JSON.parse(c.json);
-    out.push({ time: c.issued_at, kind: "wipe", user: c.operator_id, title: `Wipe certified (${c.source})`, detail: `${c.device_id} - ${j.file_count} file(s), ${j.total_bytes} bytes - ${c.algorithm} - blockchain: ${c.anchor_status}`, ref: c.id });
+  if (kind !== "activity") for (const c of db.prepare("SELECT id,device_id,algorithm,operator_id,source,anchor_status,issued_at,file_count,total_bytes FROM certificates ORDER BY issued_at DESC LIMIT 500").all()) {
+    out.push({ time: c.issued_at, kind: "wipe", user: c.operator_id, title: `Wipe certified (${c.source})`, detail: `${c.device_id} - ${c.file_count} file(s), ${c.total_bytes} bytes - ${c.algorithm} - blockchain: ${c.anchor_status}`, ref: c.id });
   }
   if (kind !== "wipe") for (const a of db.prepare("SELECT time,user,action,detail FROM audit ORDER BY seq DESC LIMIT 1000").all())
     out.push({ time: a.time, kind: "activity", user: a.user, title: a.action, detail: a.detail });
@@ -573,7 +604,7 @@ app.get("/api/blockchain", A, wrap(async (req, res) => {
 // Everything the blockchain map draws: registered devices, the newest certificates and the block that holds each one.
 const MAP_LIMIT = 500;
 app.get("/api/blockchain/map", A, wrap(async (req, res) => {
-  const m = deviceConnections(), certs = db.prepare("SELECT * FROM certificates ORDER BY issued_at DESC LIMIT ?").all(MAP_LIMIT);
+  const m = deviceConnections(), certs = db.prepare(`SELECT ${CERT_COLS} FROM certificates ORDER BY issued_at DESC LIMIT ?`).all(MAP_LIMIT);
   res.json({ status: await chain.status(), total: db.prepare("SELECT COUNT(*) c FROM certificates").get().c,
     devices: db.prepare("SELECT id,model,status FROM devices ORDER BY created_at").all().map(d => ({ ...d, connection: m.get(d.id) || null })),
     certificates: certs.map(c => ({ id: c.id, device_id: c.device_id, hash: c.hash, operator_id: c.operator_id, algorithm: c.algorithm, issued_at: c.issued_at, anchor_status: c.anchor_status, block_number: c.block_number, tx_hash: c.tx_hash })) });
@@ -589,7 +620,11 @@ app.get("/api/blockchain/blocks/:n", A, wrap(async (req, res) => {
 app.use("/api", (req, res) => res.status(404).json({ error: "Unknown API endpoint" }));
 // Agent installers and files (public on purpose: they contain no secrets; the enrollment code is the secret).
 // .ps1/.sh/.py are sent as text/plain so that `irm ... | iex` receives text, not bytes.
-app.use("/agent", express.static(path.join(cfg.ROOT, "agent-dist"), {
+// Docker copies them to agent-dist/. A server that runs from the repository takes them from there. Only the named files: that folder can hold more.
+const AGENT_DIR = [path.join(cfg.ROOT, "agent-dist"), path.join(cfg.ROOT, "../secure-data-wipe-agent")].find(d => fs.existsSync(path.join(d, "install.sh")));
+const AGENT_FILES = ["secure_data_wipe_headless.py", "secure_data_wipe_agent.py", "install.sh", "install.ps1", "uninstall.sh", "uninstall.ps1", "run_agent.bat", "README.md"];
+app.use("/agent", (req, res, next) => (AGENT_DIR && AGENT_FILES.includes(req.path.slice(1)) ? next() : res.status(404).type("text/plain").send("Not found")));
+if (AGENT_DIR) app.use("/agent", express.static(AGENT_DIR, {
   index: false, maxAge: 0,
   setHeaders: (res, p) => { if (/\.(ps1|sh|py|md|txt)$/i.test(p)) res.setHeader("Content-Type", "text/plain; charset=utf-8"); }
 }));
@@ -597,7 +632,7 @@ app.use(express.static(path.join(cfg.ROOT, "public"), { index: "index.html", max
 app.use((err, req, res, next) => {
   const status = err.status || 500;
   if (status >= 500) console.error(err);
-  res.status(status).json({ error: status >= 500 ? "Internal server error" : err.message });
+  res.status(status).json({ error: status === 413 ? "The request is too large" : status >= 500 && status !== 503 ? "Internal server error" : err.message });
 });
 
 wiper.root().then(r => console.log(`[wipe] sandbox: ${r}`));

@@ -106,6 +106,11 @@ def sha256_file(path: Path, tick=lambda n: None) -> str:
     return h.hexdigest()
 
 
+def printable(v) -> str:
+    """A file name on Linux can hold bytes that are not valid text. They are written as \\udcXX, so that a certificate can always be made."""
+    return str(v).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def canonical_json(obj) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
@@ -150,6 +155,40 @@ def _is_link_like(p: Path) -> bool:
     return False
 
 
+def _mounts_inside(t: Path) -> list:
+    """Other drives, network shares and bind mounts below this folder. On Windows they are junctions, which are refused anyway."""
+    out = []
+    try:
+        with open("/proc/self/mountinfo", "rb") as f:
+            for line in f:
+                raw = line.split(b" ")[4]               # spaces and such are written as \\040
+                for code, char in ((b"\\040", b" "), (b"\\011", b"\t"), (b"\\012", b"\n"), (b"\\134", b"\\")):
+                    raw = raw.replace(code, char)
+                p = Path(os.fsdecode(raw))
+                if t in p.parents:
+                    out.append(p)
+    except OSError:
+        pass                                            # not Linux: scan_target asks for each folder
+    return out
+
+
+def _homes() -> set:
+    """The folders of all users of this computer, and the folder that holds them."""
+    out = set()
+    if os.name == "nt":
+        base = Path(os.environ.get("PUBLIC") or os.environ.get("SystemDrive", "C:") + "\\Users\\Public").parent
+    else:
+        base = Path("/Users" if sys.platform == "darwin" else "/home")
+        import pwd
+        out.update(Path(u.pw_dir) for u in pwd.getpwall() if 1000 <= u.pw_uid < 65534 and u.pw_dir not in ("", "/"))
+    out.add(base)
+    try:
+        out.update(p for p in base.iterdir() if p.is_dir())
+    except OSError:
+        pass
+    return {p.resolve() for p in out if p.exists()}
+
+
 def check_target(target: str) -> Path:
     raw = Path(target)
     if not raw.exists():
@@ -165,6 +204,9 @@ def check_target(target: str) -> Path:
     home = Path.home().resolve()
     if t == home or t in home.parents:
         raise PermissionError("Your whole home folder (or a parent of it) cannot be selected. Choose a sub-folder.")
+    for h in _homes():
+        if t == h or t in h.parents:
+            raise PermissionError(f"A user's whole home folder (or a parent of it) cannot be selected: {h}. Choose a folder inside it.")
     for own, what in ((APP_DIR.resolve(), "this app"), (DATA_DIR.resolve(), "this app's certificates and enrollment")):
         if t == own or t in own.parents or own in t.parents:
             raise PermissionError(f"That target contains or belongs to {what}. Choose a different folder.")
@@ -186,7 +228,9 @@ def _unreadable(e):
 def scan_target(target: str):
     """Dry run. Returns (resolved_target, files[(Path,size)], dirs[Path], target_type)."""
     t = check_target(target)
-    files, dirs = [], []
+    files, dirs, mounts = [], [], _mounts_inside(t)
+    if mounts:
+        raise PermissionError("Another drive or network share is mounted inside this folder: %s. Nothing was erased." % mounts[0])
     if t.is_file():
         return t, [(t, _file_size(t))], [], "file"
     for root, dnames, fnames in os.walk(t, onerror=_unreadable, followlinks=False):
@@ -195,6 +239,8 @@ def scan_target(target: str):
         for d in dnames:
             if _is_link_like(rp / d):
                 raise PermissionError(f"Link/junction inside target is not allowed: {rp / d}")
+            if os.path.ismount(rp / d):
+                raise PermissionError(f"Another drive or network share is mounted inside this folder: {rp / d}. Nothing was erased.")
         for f in fnames:
             fp = rp / f
             if _is_link_like(fp):
@@ -204,6 +250,16 @@ def scan_target(target: str):
 
 
 # ============================================================ core: wiping
+CERT_LIMIT = 60 * 1024 * 1024       # the server accepts certificates up to 64 MB
+
+
+def check_certificate_size(files, passes):
+    """The certificate lists every file. One that the server refuses for its size would leave a finished wipe without its proof."""
+    size = sum(len(json.dumps(printable(p))) + 220 + 200 * passes for p, _ in files)
+    if size > CERT_LIMIT:
+        raise PermissionError("%d files are too many for one certificate. Choose the folders inside it one by one. Nothing was erased." % len(files))
+
+
 def _writable(path: Path):
     try:
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
@@ -244,7 +300,7 @@ def check_free(files, tick, cancel: threading.Event):
 
 
 def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event, log) -> dict:
-    entry = {"path": str(path), "original_size": size, "original_sha256": sha256_file(path, tick), "passes": [], "status": "verified"}
+    entry = {"path": printable(path), "original_size": size, "original_sha256": sha256_file(path, tick), "passes": [], "status": "verified"}
     if size == 0:
         return entry
     _writable(path)
@@ -269,6 +325,8 @@ def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event, lo
             f.seek(0)                                   # read-back verification of the whole file
             pos = 0
             while pos < size:
+                if cancel.is_set():
+                    raise Cancelled()
                 data = f.read(min(CHUNK, size - pos))
                 if not data:
                     raise IOError(f"Short read while verifying {path.name}")
@@ -280,7 +338,7 @@ def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event, lo
             raise IOError(f"VERIFICATION FAILED for {path.name} on pass {i}")
         entry["passes"].append({"pass": i, "pattern": pat, "bytes_written": size,
                                 "verification": "passed", "sha256_of_pass_data": digest})
-        log(f"  {path.name}: pass {i}/{len(patterns)} ({pat}) verified")
+        log(f"  {printable(path.name)}: pass {i}/{len(patterns)} ({pat}) verified")
     return entry
 
 
@@ -297,6 +355,7 @@ def destroy_file(path: Path):
 def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, log, cancel, command=""):
     label, algorithm, patterns = METHODS[method_id]
     t, files, dirs, ttype = scan_target(target)
+    check_certificate_size(files, len(patterns))
     if expect_files is not None and len(files) != expect_files:
         raise RuntimeError("The target changed since the preview. Run the scan again. Nothing was modified.")
     total = sum(s for _, s in files)
@@ -315,8 +374,8 @@ def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, 
     started = utc_now()
     entries = []
     for idx, (p, size) in enumerate(files, 1):
-        log(f"[{idx}/{len(files)}] {p}")
-        progress(done[0], work, p.name)
+        log(f"[{idx}/{len(files)}] {printable(p)}")
+        progress(done[0], work, printable(p.name))
         try:
             entries.append(wipe_file(p, size, patterns, tick, cancel, log))
         except OSError as e:
@@ -336,9 +395,9 @@ def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, 
     completed = utc_now()
     cert = {
         "certificate_id": str(uuid.uuid4()),
-        "operator_id": operator_id,
-        "hostname": socket.gethostname(),
-        "target": str(t),
+        "operator_id": printable(operator_id),
+        "hostname": printable(socket.gethostname()),
+        "target": printable(t),
         "target_type": ttype,
         "file_count": len(files),
         "total_bytes": total,
@@ -495,7 +554,7 @@ class Server:
         return self._req("POST", f"/api/agent/commands/{cid}/progress", {"percent": percent, "message": message}, auth=False, bearer=bearer, timeout=15)
 
     def cmd_cert(self, bearer, cid, cert):
-        return self._req("POST", f"/api/agent/commands/{cid}/certificate", {"certificate": cert}, auth=False, bearer=bearer, timeout=60)
+        return self._req("POST", f"/api/agent/commands/{cid}/certificate", {"certificate": cert}, auth=False, bearer=bearer, timeout=300)
 
     def cmd_result(self, bearer, cid, status, message, skipped):
         return self._req("POST", f"/api/agent/commands/{cid}/result", {"status": status, "message": message, "skipped": skipped}, auth=False, bearer=bearer)
@@ -509,7 +568,7 @@ class Server:
     def ingest(self, cert, device_id, agent):
         return self._req("POST", "/api/certificates/ingest", {
             "certificate": cert, "deviceId": device_id or None, "agentId": agent["agentId"],
-            "signature": sign_certificate(agent["token"], cert["certificate_hash"])}, timeout=60)
+            "signature": sign_certificate(agent["token"], cert["certificate_hash"])}, timeout=300)
 
     def verify(self, ref):
         return self._req("GET", "/api/verify/" + urllib.request.quote(ref, safe=""), auth=False)
@@ -872,6 +931,7 @@ class App(tk.Tk):
         self.refused = set()                    # certificates that the server refused since the last sign-in
         self.auto_on = True
         self.frame_id = None
+        self.closing = False                    # close as soon as the running wipe has stopped
         self.offset = 0.0                       # the page glides up from here
         self.style_ui()
         self.build()
@@ -1397,7 +1457,7 @@ class App(tk.Tk):
                 name = str(p.relative_to(root)) if s["type"] == "directory" else p.name
             except ValueError:
                 name = str(p)
-            self.tree.insert("", "end", values=(name, human(size)))
+            self.tree.insert("", "end", values=(printable(name), human(size)))
         extra = len(s["files"]) - 500
         if extra > 0:
             self.tree.insert("", "end", values=(f"... and {extra} more files", ""))
@@ -1405,7 +1465,7 @@ class App(tk.Tk):
         s["phrase"] = f"WIPE {n} {'FILE' if n == 1 else 'FILES'}"
         self.scan_btn.config(text="Choose folder", state="normal")
         self.ask_lbl.config(text=f"Erase {n} {'file' if n == 1 else 'files'}?")
-        self.target_lbl.config(text=f"{short(s['target'], 80)}\n{human(s['total'])}")
+        self.target_lbl.config(text=f"{short(printable(s['target']), 80)}\n{human(s['total'])}")
         self.phrase_lbl.config(text=f"Type {s['phrase']}")
         self.confirm.set("")
         self.update_start()
@@ -1676,6 +1736,19 @@ class App(tk.Tk):
 
     # ---------- enrollment and online status
     def on_close(self):
+        if self.busy or self.cmd_running:
+            if self.closing or not messagebox.askyesno("A wipe is running", "Files that were already overwritten are lost, and an unfinished wipe gives no certificate.\n\n"
+                                                       "Stop the wipe and close the app?", yes="Stop and close"):
+                return
+            self.closing = True
+            self.stop_wipe()
+        self.close_when_idle()
+
+    def close_when_idle(self):
+        """Waits for a running wipe: it may already be deleting files, and then it still has to save its certificate."""
+        if self.busy or self.cmd_running:
+            self.after(100, self.close_when_idle)
+            return
         self.hb_stop.set()
         self.after_cancel(self.pump_id)
         self.after_cancel(self.frame_id)
