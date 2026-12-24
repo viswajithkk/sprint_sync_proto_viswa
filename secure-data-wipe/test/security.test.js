@@ -208,3 +208,41 @@ test("the blockchain map needs a login, hides secrets and works while the blockc
   assert.equal((await s.api("/api/blockchain/blocks/1", { token: tech })).status, 503);
   assert.equal((await s.api("/api/blockchain/blocks/x", { token: tech })).status, 400);
 });
+const signed = (a, c) => ({ certificate: c, agentId: a.agentId, signature: crypto.createHmac("sha256", crypto.createHmac("sha256", a.token).update("secure-data-wipe-certificate-v1").digest("hex")).update(c.certificate_hash).digest("hex") });
+test("a computer can file certificates only for its own device", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin, "MINE"); await enroll(s, admin, "OTHER");
+  const tech = (await signIn(s, a)).data.token, send = (c, extra = {}) => s.api("/api/certificates/ingest", { token: tech, body: { ...signed(a, c), ...extra } });
+  assert.equal((await send(makeCert([10]), { deviceId: "OTHER" })).status, 403);
+  assert.equal((await send(makeCert([10], { device_id: "OTHER" }), { deviceId: "MINE" })).status, 403);
+  assert.equal((await send(makeCert([10]), { deviceId: "NO-SUCH-DEVICE" })).status, 403);
+  const status = async id => (await s.api("/api/devices", { token: admin })).data.find(d => d.id === id).status;
+  assert.deepEqual([await status("MINE"), await status("OTHER")], ["Ready", "Ready"]);
+  const ok = await send(makeCert([10]));
+  assert.equal(ok.status, 201); assert.equal(ok.data.device_id, "MINE"); assert.equal(await status("MINE"), "Wiped");
+});
+test("certificates with impossible dates or IDs are refused", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin), tech = (await signIn(s, a)).data.token;
+  const send = async extra => (await s.api("/api/certificates/ingest", { token: tech, body: signed(a, makeCert([10], extra)) })).status;
+  for (const bad of [{ completed_at: "not a date" }, { completed_at: { a: 1 } }, { completed_at: "9999-01-01T00:00:00Z" }, { completed_at: "2026-02-30T00:00:00Z" }, { completed_at: "2025-01-01T00:00:00Z" }, { started_at: "1970-01-01T00:00:00Z" },
+    { certificate_id: "x".repeat(5000) }, { certificate_id: { a: 1 } }, { hostname: { a: 1 } }]) assert.equal(await send(bad), 422, JSON.stringify(bad).slice(0, 60));
+  assert.equal(await send({ started_at: "2026-02-28T00:00:00.123456Z", completed_at: "2026-02-28T00:00:01Z" }), 201);   // the agents write microseconds
+});
+test("a long remote wipe stays alive, and its certificate is accepted even when it comes late", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin, "BIG"), db = sqlite(s); t.after(() => db.close());
+  const hb = running => s.api("/api/agent/heartbeat", { token: a.token, body: { drives: [], hostname: "PC", agentVersion: "0.9.0-svc", running } });
+  await hb(); await s.api("/api/agents/" + a.agentId, { method: "PATCH", token: admin, body: { requireConfirm: false } });
+  const id = (await s.api(`/api/agents/${a.agentId}/commands`, { token: admin, body: { scope: "folders", paths: ["D:\\big"], confirmText: "S-BIG" } })).data.command.id;
+  const post = (what, body, token = a.token) => s.api(`/api/agent/commands/${id}/${what}`, { token, body }), status = async () => (await s.api("/api/commands", { token: admin })).data[0];
+  const quiet = () => db.prepare("UPDATE commands SET updated_at=? WHERE id=?").run(new Date(Date.now() - 6 * 60000).toISOString(), id);
+  assert.equal((await post("certificate", { certificate: makeCert([10]) })).status, 404);      // not started yet
+  await hb(); assert.equal((await post("accept", {})).status, 200);
+  quiet(); await hb(id); assert.equal((await status()).status, "running");                     // reading a huge file: no progress, but alive
+  quiet(); await hb(""); assert.equal((await status()).status, "failed");                      // the agent no longer works on it
+  assert.equal((await post("certificate", { certificate: makeCert([10], { device_id: "ELSE" }) })).status, 403);
+  assert.equal((await post("certificate", { certificate: makeCert([10], { device_id: "BIG" }) })).status, 201);
+  assert.equal((await post("result", { status: "completed" })).status, 200);                   // it was only out of reach
+  const code = (await s.api("/api/agents/enroll-code", { token: admin, body: { deviceId: "BIG" } })).data.code, again = (await s.api("/api/agent/enroll", { body: { code, hostname: "PC" } })).data;
+  assert.equal((await post("certificate", { certificate: makeCert([20], { device_id: "BIG" }) }, again.token)).status, 201);   // enrolled again
+  const other = await enroll(s, admin); assert.equal((await post("certificate", { certificate: makeCert([30]) }, other.token)).status, 404);
+  const c = await status(); assert.equal(c.status, "completed"); assert.equal(c.certificate_ids.length, 2);
+});

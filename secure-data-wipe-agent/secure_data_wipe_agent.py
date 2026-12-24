@@ -6,8 +6,8 @@ What it does
   * Securely overwrites and deletes a chosen file or folder (real overwrite + read-back verification).
   * Produces a certificate (JSON) with a SHA-256 fingerprint.
   * Logs in to the Secure Data Wipe server and registers the certificate, which records the
-    fingerprint on the blockchain. Works offline too: certificates are kept locally and can
-    be submitted later from the Certificates page.
+    fingerprint on the blockchain, and then deletes the certificate file from this computer.
+    Works offline too: a certificate waits here until it can be uploaded.
 
 Safety model
   * File/folder mode only. Drive roots, Windows/Program Files/ProgramData, your home folder itself
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
@@ -68,6 +69,7 @@ CERT_DIR = DATA_DIR / "certificates"
 CONFIG_FILE = DATA_DIR / "agent_config.json"
 SUBMISSIONS_FILE = CERT_DIR / "submissions.json"
 STATE_FILE = DATA_DIR / "agent_state.json"      # holds this computer's enrollment token (keep private)
+LIST_FIELDS = ("target", "completed_at", "file_count", "total_bytes", "algorithm")    # what the Certificates page shows after the upload
 DEFAULT_SERVER = "https://"
 CHUNK = 1024 * 1024
 
@@ -92,7 +94,7 @@ def human(n: float) -> str:
         n /= 1024
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, tick=lambda n: None) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         while True:
@@ -100,6 +102,7 @@ def sha256_file(path: Path) -> str:
             if not b:
                 break
             h.update(b)
+            tick(0)
     return h.hexdigest()
 
 
@@ -113,6 +116,10 @@ def sha256_json(obj) -> str:
 
 class Cancelled(Exception):
     pass
+
+
+class PartlyWiped(Exception):
+    """The wipe stopped after it had started: some files may already be overwritten."""
 
 
 # ============================================================ core: safety checks
@@ -164,13 +171,25 @@ def check_target(target: str) -> Path:
     return t
 
 
+def _file_size(p: Path) -> int:
+    """A file can have a second name in another folder (a hard link). Erasing it here would destroy it there too."""
+    st = p.stat()
+    if st.st_nlink > 1:
+        raise PermissionError(f"This file also has another name elsewhere (hard link), so erasing it would destroy that copy too: {p}. Nothing was erased.")
+    return st.st_size
+
+
+def _unreadable(e):
+    raise PermissionError(f"This folder cannot be read: {e.filename}. Nothing was erased.")
+
+
 def scan_target(target: str):
     """Dry run. Returns (resolved_target, files[(Path,size)], dirs[Path], target_type)."""
     t = check_target(target)
     files, dirs = [], []
     if t.is_file():
-        return t, [(t, t.stat().st_size)], [], "file"
-    for root, dnames, fnames in os.walk(t, followlinks=False):
+        return t, [(t, _file_size(t))], [], "file"
+    for root, dnames, fnames in os.walk(t, onerror=_unreadable, followlinks=False):
         rp = Path(root)
         dirs.append(rp)
         for d in dnames:
@@ -180,7 +199,7 @@ def scan_target(target: str):
             fp = rp / f
             if _is_link_like(fp):
                 raise PermissionError(f"Link inside target is not allowed: {fp}")
-            files.append((fp, fp.stat().st_size))
+            files.append((fp, _file_size(fp)))
     return t, files, dirs, "directory"
 
 
@@ -192,8 +211,40 @@ def _writable(path: Path):
         pass
 
 
+def _open_alone(path: Path):
+    """Raises OSError if the file cannot be overwritten and deleted, for example because another program has it open."""
+    if os.name != "nt":
+        with path.open("r+b"):
+            return
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    # read, write and delete access, shared with nobody; 3 = the file must exist
+    h = k.CreateFileW(str(path), 0xC0010000, 0, None, 3, 0, None)
+    if h is None or h == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    k.CloseHandle(ctypes.c_void_p(h))
+
+
+def check_free(files, tick, cancel: threading.Event):
+    """Before anything is overwritten: every file must be free, so that a wipe does not stop halfway."""
+    for p, _ in files:
+        for attempt in range(4):
+            if cancel.is_set():
+                raise Cancelled()
+            tick(0)
+            try:
+                _open_alone(p)
+                break
+            except OSError as e:
+                if attempt == 3:
+                    raise PermissionError(f"This file is in use or cannot be changed: {p} ({e.strerror or e}). Nothing was erased.")
+                _writable(p)                            # it may only be marked read-only
+                time.sleep(.3 * attempt)                # a virus scanner lets go again after a moment
+
+
 def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event, log) -> dict:
-    entry = {"path": str(path), "original_size": size, "original_sha256": sha256_file(path), "passes": [], "status": "verified"}
+    entry = {"path": str(path), "original_size": size, "original_sha256": sha256_file(path, tick), "passes": [], "status": "verified"}
     if size == 0:
         return entry
     _writable(path)
@@ -222,6 +273,7 @@ def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event, lo
                 if not data:
                     raise IOError(f"Short read while verifying {path.name}")
                 vh.update(data)
+                tick(0)                                 # shows that a long check is still running
                 pos += len(data)
         digest = wh.hexdigest()
         if vh.hexdigest() != digest:
@@ -242,7 +294,7 @@ def destroy_file(path: Path):
     hidden.unlink()
 
 
-def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, log, cancel):
+def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, log, cancel, command=""):
     label, algorithm, patterns = METHODS[method_id]
     t, files, dirs, ttype = scan_target(target)
     if expect_files is not None and len(files) != expect_files:
@@ -259,18 +311,23 @@ def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, 
             last[0] = now
             progress(done[0], work, "")
 
+    check_free(files, tick, cancel)
     started = utc_now()
     entries = []
     for idx, (p, size) in enumerate(files, 1):
         log(f"[{idx}/{len(files)}] {p}")
         progress(done[0], work, p.name)
-        entries.append(wipe_file(p, size, patterns, tick, cancel, log))
+        try:
+            entries.append(wipe_file(p, size, patterns, tick, cancel, log))
+        except OSError as e:
+            raise PartlyWiped(f"Stopped at {p}: {e}. Files before it are already overwritten. Nothing was deleted and no certificate was issued.")
     log("All files overwritten and verified. Deleting...")
     for p, _ in sorted(files, key=lambda x: len(x[0].parts), reverse=True):
         try:
+            tick(0)
             destroy_file(p)
         except Exception as e:
-            raise IOError(f"Overwrite succeeded but deletion failed for {p}: {e}")
+            raise PartlyWiped(f"Overwrite succeeded but deletion failed for {p}: {e}")
     for d in sorted(dirs, key=lambda x: len(x.parts), reverse=True):
         try:
             d.rmdir()
@@ -297,8 +354,11 @@ def run_wipe(target, operator_id, device_id, method_id, expect_files, progress, 
         cert["device_id"] = device_id
     cert["certificate_hash"] = sha256_json(cert)
     CERT_DIR.mkdir(parents=True, exist_ok=True)
-    cert_path = CERT_DIR / f"SecureDataWipe-{cert['certificate_id']}.json"
-    cert_path.write_text(json.dumps(cert, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Kept only until the server has it. A remote wipe's request ID is in the name, because the upload needs it.
+    cert_path = CERT_DIR / f"SecureDataWipe-{cert['certificate_id']}{'@' + command if command else ''}.json"
+    tmp = cert_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cert, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(cert_path)
     progress(work, work, "")
     return cert_path, cert
 
@@ -401,7 +461,7 @@ class Server:
             if e.code == 401 and auth and self.token and not bearer:
                 msg = "Your sign-in has ended. Sign in again."
             raise ApiError(e.code, msg)
-        except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:   # also a cut-off reply, or a login page of the network instead of JSON
             raise ApiError(0, f"Cannot reach the server ({getattr(e, 'reason', e)})")
 
     def sign_in(self, agent, username, password):
@@ -415,8 +475,8 @@ class Server:
         self.url = server_url(url, allow_http)
         return self._req("POST", "/api/agent/enroll", {"code": code, "hostname": hostname, "os": os_name, "agentVersion": APP_VERSION}, auth=False)
 
-    def heartbeat(self, bearer, drives, hostname):
-        return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION}, auth=False, timeout=8, bearer=bearer)
+    def heartbeat(self, bearer, drives, hostname, running=""):
+        return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION, "running": running}, auth=False, timeout=8, bearer=bearer)
 
     def offline(self, bearer):
         """Tell the website at once that this computer is going offline. Without it, the website notices after 30 s."""
@@ -453,6 +513,13 @@ class Server:
 
     def verify(self, ref):
         return self._req("GET", "/api/verify/" + urllib.request.quote(ref, safe=""), auth=False)
+
+    def has(self, cert):
+        """True only if the server confirms that it has exactly this certificate."""
+        try:
+            return self.verify(cert["certificate_id"])["certificate"]["hash"] == cert["certificate_hash"]
+        except (ApiError, KeyError, TypeError):
+            return False
 
 
 # ============================================================ local state files
@@ -798,7 +865,12 @@ class App(tk.Tk):
         self.online = False
         self.hb_stop = threading.Event()        # a new one for every sign-in
         self.cmd_seen = set()
-        self.cmd_running = False
+        self.cmd_running = ""                   # the ID of the remote wipe that is running
+        self.up_lock = threading.Lock()
+        self.up_thread = None
+        self.up_next = 0.0
+        self.refused = set()                    # certificates that the server refused since the last sign-in
+        self.auto_on = True
         self.frame_id = None
         self.offset = 0.0                       # the page glides up from here
         self.style_ui()
@@ -1096,6 +1168,7 @@ class App(tk.Tk):
         self.device = tk.StringVar()
         self.method = tk.StringVar(value=METHODS["DOD_3PASS"][0])
         self.auto = tk.BooleanVar(value=True)
+        self.auto.trace_add("write", lambda *a: setattr(self, "auto_on", self.auto.get()))   # other threads may not ask Tk
         self.confirm = tk.StringVar()
 
         # choose
@@ -1215,7 +1288,7 @@ class App(tk.Tk):
         self.logbox = tk.Text(f, wrap="word", state="disabled", font=self.f["mono"], relief="flat", borderwidth=0, highlightthickness=0, height=5, width=10,
                               spacing1=self.px(3), spacing3=self.px(3))
         self.scrolled(f, self.logbox)
-        self.log(f"Agent v{APP_VERSION} ready. Certificates are saved in: {CERT_DIR}")
+        self.log(f"Agent v{APP_VERSION} ready. Certificates that are not uploaded yet: {CERT_DIR}")
 
     def build_account(self):
         """Not enrolled: only the enrollment form. Enrolled: only the sign-in form, or the account once signed in."""
@@ -1381,7 +1454,7 @@ class App(tk.Tk):
                 self.post(self.log, "Uploading certificate to the server...")
                 msg = self.submit_one(path, cert)
             elif auto:
-                msg = "Not signed in: the certificate is saved on this computer. Sign in and submit it from the Certificates page."
+                msg = "Not signed in: the certificate waits on this computer and is uploaded when you sign in."
             self.post(self.wipe_ok, path, cert, msg)
         except Cancelled:
             self.post(self.wipe_fail, "Cancelled. Files already processed were overwritten (not recoverable); nothing was deleted and no certificate was issued.")
@@ -1415,7 +1488,7 @@ class App(tk.Tk):
         self.target.set("")
         n = cert["file_count"]
         self.result.config(text=f"{n} {'file' if n == 1 else 'files'}, {human(cert['total_bytes'])}, overwritten and checked.\n{msg or 'Certificate saved on this computer.'}")
-        self.cert_item = str(path)
+        self.cert_item = cert["certificate_id"]
         self.cert_url = f"{self.server.url}/#verify={cert['certificate_id']}"
         self.server_btn.config(state="normal" if self.server.token else "disabled")
         self.show_result("done")
@@ -1514,6 +1587,8 @@ class App(tk.Tk):
 
     def signed_in(self, srv, r):
         self.server, self.online = srv, True
+        self.refused.clear()
+        self.up_next = 0.0
         self.pw.set("")
         if r.get("deviceId") != self.agent_state.get("deviceId"):
             self.agent_state["deviceId"] = r.get("deviceId")
@@ -1547,26 +1622,56 @@ class App(tk.Tk):
 
     def submit_one(self, path: Path, cert: dict | None = None) -> str:
         """Runs in a worker thread. Returns a human-readable result and records it."""
-        cert = cert or load_json(path, None)
-        if not cert:
-            return "Could not read certificate file."
-        cid = cert.get("certificate_id", path.stem)
-        agent = dict(self.agent_state)
-        if not agent.get("token"):
-            return "Not uploaded: enroll this computer first, then submit it from the Certificates page."
-        try:
-            r = self.server.ingest(cert, cert.get("device_id") or agent.get("deviceId"), agent)
-            self.sub[cid] = {"status": r.get("anchor_status", "submitted"), "at": utc_now(), "tx": r.get("tx_hash")}
-            save_json(SUBMISSIONS_FILE, self.sub)
-            return f"Registered on server - blockchain status: {r.get('anchor_status')}."
-        except ApiError as e:
-            if e.status == 409:
-                self.sub[cid] = {"status": "registered", "at": utc_now()}
+        with self.up_lock:                               # one at a time: the automatic upload may want the same file
+            cert = cert or load_json(path, None)
+            if not path.exists():
+                st = self.sub.get((cert or {}).get("certificate_id"), {}).get("status", "registered")
+                return f"Registered on server - blockchain status: {st}."
+            if not cert:
+                return "Could not read certificate file."
+            agent = dict(self.agent_state)
+            if not agent.get("token"):
+                return "Not uploaded: enroll this computer first, then submit it from the Certificates page."
+            command, srv = path.stem.partition("@")[2], self._srv()
+            try:
+                if command:                              # from a remote wipe
+                    status = "anchored" if srv.cmd_cert(agent["token"], command, cert).get("anchored") else "pending"
+                else:
+                    status = self.server.ingest(cert, cert.get("device_id") or agent.get("deviceId"), agent).get("anchor_status", "registered")
+            except ApiError as e:
+                if e.status != 409 or not srv.has(cert):
+                    if e.status in (400, 403, 404, 409, 413, 422):
+                        self.refused.add(path)
+                    return f"Upload failed: {e}"
+                status = self.sub.get(cert["certificate_id"], {}).get("status", "registered")
+            except Exception as e:
+                return f"Upload failed: {e}"
+            # The server has it now. Keep only a line for the list, without the names of the erased files.
+            self.sub[cert["certificate_id"]] = {"status": status, "at": utc_now(), **{k: cert.get(k) for k in LIST_FIELDS}}
+            try:
                 save_json(SUBMISSIONS_FILE, self.sub)
-                return "Server already has this certificate."
-            return f"Upload failed: {e}"
-        except Exception as e:
-            return f"Upload failed: {e}"
+                path.unlink()
+            except OSError as e:
+                return f"Uploaded, but the copy on this computer could not be deleted: {e}"
+            return f"Registered on server - blockchain status: {status}."
+
+    def upload_waiting(self):
+        """Called after each heartbeat: uploads what is still on this computer, so that no certificate file stays behind."""
+        if not self.auto_on or self.busy or self.cmd_running or time.time() < self.up_next or (self.up_thread and self.up_thread.is_alive()):
+            return
+        waiting = [p for p in self.list_cert_files() if p not in self.refused]
+        if not waiting:
+            return
+        self.up_next = time.time() + 60
+
+        def work():
+            for p in waiting:
+                if not self.server.token:
+                    break
+                self.post(self.log, f"{p.name}: {self.submit_one(p)}")
+            self.post(self.refresh_certs)
+        self.up_thread = threading.Thread(target=work, daemon=True)
+        self.up_thread.start()
 
     # ---------- enrollment and online status
     def on_close(self):
@@ -1660,8 +1765,9 @@ class App(tk.Tk):
         srv.url = agent["server"]
         while not stop.is_set():
             try:
-                cmd = srv.heartbeat(agent["token"], list_drives(), socket.gethostname()).get("command")
+                cmd = srv.heartbeat(agent["token"], list_drives(), socket.gethostname(), self.cmd_running).get("command")
                 ok, msg = True, "Online."
+                self.upload_waiting()
                 if cmd and cmd["id"] not in self.cmd_seen and not self.cmd_running and not self.busy:
                     self.post(self.on_command, cmd)
             except ApiError as e:
@@ -1735,12 +1841,12 @@ class App(tk.Tk):
 
     def _cmd_run(self, cid, info, device_id):
         srv, token = self._srv(), self.agent_state["token"]
-        self.cmd_running = True
+        self.cmd_running = cid
         self.post(self.set_remote_busy, True)
         self.cancel.clear()
         targets = info["paths"] if info["scope"] == "folders" else data_drive_targets()
         operator = f"{info['requestedBy']} (remote)"
-        skipped, certs, failed = [], 0, None
+        skipped, certs, waiting, failed = [], 0, 0, None
         total = max(1, len(targets))
         self.post(self.log, f"Remote wipe running: {len(targets)} target(s)")
         last = [0.0]
@@ -1756,27 +1862,40 @@ class App(tk.Tk):
                         except Exception:
                             pass
                 try:
-                    path, cert = run_wipe(t, operator, device_id or "", info["method"], None, prog, lambda s_: self.post(self.log, s_), self.cancel)
+                    path, cert = run_wipe(t, operator, device_id or "", info["method"], None, prog, lambda s_: self.post(self.log, s_), self.cancel, cid)
                 except (PermissionError, FileNotFoundError) as e:
                     skipped.append({"path": t, "reason": str(e)[:200]})
                     self.post(self.log, f"Skipped {t}: {e}")
                     continue
                 certs += 1
-                try:
-                    srv.cmd_cert(token, cid, cert)
-                except Exception as e:
-                    self.post(self.log, f"Certificate upload failed for {path.name} (kept locally): {e}")
+                for attempt in range(3):
+                    result = self.submit_one(path, cert)
+                    if not path.exists() or path in self.refused:
+                        break
+                    time.sleep(2)
+                if path.exists():                        # upload_waiting tries again every minute
+                    waiting += 1
+                self.post(self.log, f"{path.name}: {result}")
         except Cancelled:
             failed = "Cancelled on the computer"
         except Exception as e:
             failed = str(e)[:250]
+        if not failed and not certs:
+            failed = "Nothing was wiped" + (f": {skipped[0]['reason']}" if skipped else ".")
         status = "failed" if failed else "completed"
         msg = failed or f"{certs} target(s) wiped, {len(skipped)} skipped"
-        try:
-            srv.cmd_result(token, cid, status, msg, skipped)
-        except Exception as e:
-            self.post(self.log, f"Could not report the result: {e}")
-        self.cmd_running = False
+        if waiting:
+            msg += f". {waiting} certificate(s) not uploaded yet"
+        for attempt in range(5):                         # the result must reach the server even over a flaky link
+            try:
+                srv.cmd_result(token, cid, status, msg, skipped)
+                break
+            except Exception as e:
+                self.post(self.log, f"Could not report the result: {e}")
+                if getattr(e, "status", 0):
+                    break
+                time.sleep(5)
+        self.cmd_running = ""
         self.post(self.set_remote_busy, False)
         self.post(self.log, f"Remote wipe {status}: {msg}")
         self.post(self.refresh_certs)
@@ -1798,13 +1917,12 @@ class App(tk.Tk):
         self.sub = load_json(SUBMISSIONS_FILE, {})
         for i in self.ctree.get_children():
             self.ctree.delete(i)
-        for p in self.list_cert_files():
-            c = load_json(p, None)
-            if not c:
-                continue
-            st = self.sub.get(c.get("certificate_id"), {}).get("status")
+        here = [c for c in (load_json(p, None) for p in self.list_cert_files()) if c and c.get("certificate_id")]
+        gone = [{**v, "certificate_id": k} for k, v in self.sub.items() if v.get("completed_at") and k not in {c["certificate_id"] for c in here}]
+        for c in sorted(here + gone, key=lambda c: c.get("completed_at") or "", reverse=True):
+            st = c.get("status") if c in gone else None
             label = {"anchored": "On blockchain", "pending": "Blockchain pending", "registered": "On server"}.get(st, "Not uploaded" if not st else st)
-            self.ctree.insert("", "end", iid=str(p), tags=("ok" if st else "pending",),
+            self.ctree.insert("", "end", iid=c["certificate_id"], tags=("ok" if st else "pending",),
                               values=(c.get("target", ""), c.get("completed_at", "")[:16].replace("T", " "), c.get("file_count", ""),
                                       human(c.get("total_bytes", 0)), "", c.get("algorithm", "").split(" (")[0].replace(" overwrite", ""), label))
         self.no_certs.place_forget() if self.ctree.get_children() else self.no_certs.place(relx=.5, rely=.45, anchor="center")
@@ -1829,20 +1947,22 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
     def submit_selected(self):
-        self._submit_paths(list(self.ctree.selection()))
+        chosen = set(self.ctree.selection())
+        self._submit_waiting([p for p in self.list_cert_files() if (load_json(p, None) or {}).get("certificate_id") in chosen])
 
     def submit_pending(self):
-        pend = [str(p) for p in self.list_cert_files()
-                if (load_json(p, {}) or {}).get("certificate_id") not in self.sub]
+        self._submit_waiting(self.list_cert_files())
+
+    def _submit_waiting(self, pend):
         if not pend:
-            return messagebox.showinfo("Nothing to do", "All certificates are already uploaded.")
+            return messagebox.showinfo("Nothing to do", "Already uploaded.")
         self._submit_paths(pend)
 
     def verify_selected(self):
         sel = self.ctree.selection()
         if not sel:
             return messagebox.showinfo("Select a certificate", "Select a certificate in the list first.")
-        cid = (load_json(Path(sel[0]), {}) or {}).get("certificate_id")
+        cid = sel[0]
         srv = self._srv()
 
         def work():

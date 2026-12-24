@@ -10,7 +10,8 @@ What it does
   * Sends a heartbeat every 10 s (computer name, fixed drives) so the computer shows Online on the website.
   * Executes remote wipe requests created by an Admin on the website.
   * Overwrites every file (read-back verified), deletes only after ALL files verified, then uploads one
-    certificate per target, which the server anchors on the blockchain.
+    certificate per target, which the server anchors on the blockchain. A certificate file stays on this
+    computer only until the server has it.
 
 Safety model (same rules as the desktop agent)
   * Refuses drive roots, system/program folders, the service account's home, this agent's own folder,
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import logging
 import logging.handlers
@@ -83,7 +85,7 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, tick=lambda n: None) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         while True:
@@ -91,6 +93,7 @@ def sha256_file(path: Path) -> str:
             if not b:
                 break
             h.update(b)
+            tick(0)
     return h.hexdigest()
 
 
@@ -122,6 +125,10 @@ def save_private_json(path: Path, data):
 
 class Cancelled(Exception):
     pass
+
+
+class PartlyWiped(Exception):
+    """The wipe stopped after it had started: some files may already be overwritten."""
 
 
 # ============================================================ safety checks (same rules as the desktop agent)
@@ -173,12 +180,24 @@ def check_target(target: str) -> Path:
     return t
 
 
+def _file_size(p: Path) -> int:
+    """A file can have a second name in another folder (a hard link). Erasing it here would destroy it there too."""
+    st = p.stat()
+    if st.st_nlink > 1:
+        raise PermissionError("This file also has another name elsewhere (hard link), so erasing it would destroy that copy too: %s. Nothing was erased." % p)
+    return st.st_size
+
+
+def _unreadable(e):
+    raise PermissionError("This folder cannot be read: %s. Nothing was erased." % e.filename)
+
+
 def scan_target(target: str):
     t = check_target(target)
     files, dirs = [], []
     if t.is_file():
-        return t, [(t, t.stat().st_size)], [], "file"
-    for root, dnames, fnames in os.walk(t, followlinks=False):
+        return t, [(t, _file_size(t))], [], "file"
+    for root, dnames, fnames in os.walk(t, onerror=_unreadable, followlinks=False):
         rp = Path(root)
         dirs.append(rp)
         for d in dnames:
@@ -188,7 +207,7 @@ def scan_target(target: str):
             fp = rp / f
             if _is_link_like(fp):
                 raise PermissionError("Link inside target is not allowed: %s" % fp)
-            files.append((fp, fp.stat().st_size))
+            files.append((fp, _file_size(fp)))
     return t, files, dirs, "directory"
 
 
@@ -200,8 +219,40 @@ def _writable(path: Path):
         pass
 
 
+def _open_alone(path: Path):
+    """Raises OSError if the file cannot be overwritten and deleted, for example because another program has it open."""
+    if os.name != "nt":
+        with path.open("r+b"):
+            return
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    # read, write and delete access, shared with nobody; 3 = the file must exist
+    h = k.CreateFileW(str(path), 0xC0010000, 0, None, 3, 0, None)
+    if h is None or h == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    k.CloseHandle(ctypes.c_void_p(h))
+
+
+def check_free(files, tick, cancel: threading.Event):
+    """Before anything is overwritten: every file must be free, so that a wipe does not stop halfway."""
+    for p, _ in files:
+        for attempt in range(4):
+            if cancel.is_set():
+                raise Cancelled()
+            tick(0)
+            try:
+                _open_alone(p)
+                break
+            except OSError as e:
+                if attempt == 3:
+                    raise PermissionError("This file is in use or cannot be changed: %s (%s). Nothing was erased." % (p, e.strerror or e))
+                _writable(p)                            # it may only be marked read-only
+                time.sleep(.3 * attempt)                # a virus scanner lets go again after a moment
+
+
 def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event) -> dict:
-    entry = {"path": str(path), "original_size": size, "original_sha256": sha256_file(path), "passes": [], "status": "verified"}
+    entry = {"path": str(path), "original_size": size, "original_sha256": sha256_file(path, tick), "passes": [], "status": "verified"}
     if size == 0:
         return entry
     _writable(path)
@@ -230,6 +281,7 @@ def wipe_file(path: Path, size: int, patterns, tick, cancel: threading.Event) ->
                 if not data:
                     raise IOError("Short read while verifying %s" % path.name)
                 vh.update(data)
+                tick(0)                                 # shows that a long check is still running
                 pos += len(data)
         digest = wh.hexdigest()
         if vh.hexdigest() != digest:
@@ -249,7 +301,8 @@ def destroy_file(path: Path):
     hidden.unlink()
 
 
-def run_wipe(target, operator_id, device_id, method_id, progress, cancel):
+def run_wipe(target, operator_id, device_id, method_id, progress, cancel, command):
+    """Returns the certificate and its file. The file is kept only until the server has the certificate."""
     algorithm, patterns = METHODS[method_id]
     t, files, dirs, ttype = scan_target(target)
     total = sum(s for _, s in files)
@@ -260,17 +313,22 @@ def run_wipe(target, operator_id, device_id, method_id, progress, cancel):
         done[0] += n
         progress(done[0], work)
 
+    check_free(files, tick, cancel)
     started = utc_now()
     entries = []
     for idx, (p, size) in enumerate(files, 1):
         log.info("[%d/%d] %s", idx, len(files), p)
-        entries.append(wipe_file(p, size, patterns, tick, cancel))
+        try:
+            entries.append(wipe_file(p, size, patterns, tick, cancel))
+        except OSError as e:
+            raise PartlyWiped("Stopped at %s: %s. Files before it are already overwritten. Nothing was deleted and no certificate was issued." % (p, e))
     log.info("All files overwritten and verified. Deleting...")
     for p, _ in sorted(files, key=lambda x: len(x[0].parts), reverse=True):
         try:
+            tick(0)
             destroy_file(p)
         except Exception as e:
-            raise IOError("Overwrite succeeded but deletion failed for %s: %s" % (p, e))
+            raise PartlyWiped("Overwrite succeeded but deletion failed for %s: %s" % (p, e))
     for d in sorted(dirs, key=lambda x: len(x.parts), reverse=True):
         try:
             d.rmdir()
@@ -295,13 +353,44 @@ def run_wipe(target, operator_id, device_id, method_id, progress, cancel):
     if device_id:
         cert["device_id"] = device_id
     cert["certificate_hash"] = sha256_json(cert)
+    path = CERT_DIR / ("SecureDataWipe-%s@%s.json" % (cert["certificate_id"], command))   # the upload needs the request ID
     try:
         CERT_DIR.mkdir(parents=True, exist_ok=True)
-        (CERT_DIR / ("SecureDataWipe-%s.json" % cert["certificate_id"])).write_text(
-            json.dumps(cert, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cert, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
     except OSError as e:
         log.warning("Could not keep a local copy of the certificate: %s", e)
-    return cert
+    return cert, path
+
+
+def upload(srv, token, path, cert=None):
+    """Sends a certificate and deletes its file once the server has it. Raises ApiError if the server does not have it."""
+    cert = cert or load_json(path, None)
+    if not cert:
+        raise ApiError(422, "The certificate file cannot be read")
+    command = path.stem.partition("@")[2]
+    try:
+        if command:
+            srv.certificate(token, command, cert)
+        elif not srv.has(cert):                         # saved by an older version, which did not note the request
+            raise ApiError(422, "The certificate has no request ID")
+    except ApiError as e:
+        if e.status != 409 or not srv.has(cert):
+            raise
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log.warning("Uploaded, but %s could not be deleted: %s", path, e)
+
+
+def waiting_certificates():
+    return sorted(CERT_DIR.glob("SecureDataWipe-*.json"))
+
+
+REFUSED = (400, 403, 404, 409, 413, 422)                # trying again soon will not help
 
 
 # ============================================================ drives
@@ -390,14 +479,14 @@ class Server:
             except Exception:
                 msg = "HTTP %d" % e.code
             raise ApiError(e.code, msg)
-        except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
+        except (OSError, ValueError, http.client.HTTPException) as e:   # also a cut-off reply, or a login page of the network instead of JSON
             raise ApiError(0, "Cannot reach the server (%s)" % getattr(e, "reason", e))
 
     def enroll(self, code, hostname, os_name):
         return self._req("POST", "/api/agent/enroll", {"code": code, "hostname": hostname, "os": os_name, "agentVersion": APP_VERSION})
 
-    def heartbeat(self, token, drives, hostname):
-        return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION}, bearer=token, timeout=15)
+    def heartbeat(self, token, drives, hostname, running=""):
+        return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION, "running": running}, bearer=token, timeout=15)
 
     def offline(self, token):
         return self._req("POST", "/api/agent/offline", {}, bearer=token, timeout=3)
@@ -414,6 +503,13 @@ class Server:
     def certificate(self, token, cid, cert):
         return self._req("POST", "/api/agent/commands/%s/certificate" % cid, {"certificate": cert}, bearer=token, timeout=60)
 
+    def has(self, cert):
+        """True only if the server confirms that it has exactly this certificate."""
+        try:
+            return self._req("GET", "/api/verify/%s" % cert["certificate_id"])["certificate"]["hash"] == cert["certificate_hash"]
+        except (ApiError, KeyError, TypeError):
+            return False
+
     def result(self, token, cid, status, message, skipped):
         return self._req("POST", "/api/agent/commands/%s/result" % cid, {"status": status, "message": message, "skipped": skipped}, bearer=token)
 
@@ -421,7 +517,7 @@ class Server:
 # ============================================================ commands
 def execute_command(srv: Server, token: str, cid: str, info: dict, device_id, cancel: threading.Event):
     """Runs an accepted remote wipe. Always reports a result to the server."""
-    skipped, certs, failed = [], 0, None
+    skipped, certs, waiting, failed = [], 0, 0, None
     try:
         if info["scope"] == "folders":
             targets = list(info["paths"])
@@ -443,23 +539,35 @@ def execute_command(srv: Server, token: str, cid: str, info: dict, device_id, ca
                     except Exception:
                         pass
             try:
-                cert = run_wipe(t, operator, device_id or "", info["method"], prog, cancel)
+                cert, path = run_wipe(t, operator, device_id or "", info["method"], prog, cancel, cid)
             except (PermissionError, FileNotFoundError) as e:
                 skipped.append({"path": t, "reason": str(e)[:200]})
                 log.warning("Skipped %s: %s", t, e)
                 continue
             certs += 1
-            try:
-                srv.certificate(token, cid, cert)
-            except Exception as e:
-                log.error("Certificate upload failed (kept locally in %s): %s", CERT_DIR, e)
+            for attempt in range(3):
+                try:
+                    upload(srv, token, path, cert)
+                    break
+                except ApiError as e:
+                    log.error("Certificate upload failed (try %d, kept in %s): %s", attempt + 1, CERT_DIR, e)
+                    if e.status in REFUSED:
+                        waiting += 1
+                        break
+                    time.sleep(2)
+            else:
+                waiting += 1                            # the run loop tries again every minute
     except Cancelled:
         failed = "Cancelled (the agent was stopped)"
     except Exception as e:
         failed = str(e)[:250]
         log.error("Remote wipe failed: %s", e)
+    if not failed and not certs:
+        failed = "Nothing was wiped" + (": %s" % skipped[0]["reason"] if skipped else ".")
     status = "failed" if failed else "completed"
     msg = failed or "%d target(s) wiped, %d skipped" % (certs, len(skipped))
+    if waiting:
+        msg += ". %d certificate(s) not uploaded yet" % waiting
     for attempt in range(5):  # the result must reach the server even over a flaky link
         try:
             srv.result(token, cid, status, msg, skipped)
@@ -480,6 +588,27 @@ class Runner:
         self.cancel = threading.Event()
         self.busy = threading.Event()
         self.seen = set()
+        self.running = ""       # the ID of the remote wipe that is running
+        self.refused = set()    # certificates that the server refused since the start
+        self.next_upload = 0.0
+
+    def upload_waiting(self):
+        """Uploads certificates that are still on this computer, so that none stays behind."""
+        if self.busy.is_set() or time.time() < self.next_upload:
+            return
+        for path in waiting_certificates():
+            if path in self.refused:
+                continue
+            try:
+                upload(self.srv, self.token, path)
+                log.info("Uploaded %s and deleted it from this computer", path.name)
+            except ApiError as e:
+                log.error("Certificate upload failed (kept in %s): %s", CERT_DIR, e)
+                if e.status in REFUSED:
+                    self.refused.add(path)
+                else:
+                    self.next_upload = time.time() + 60
+                    return
 
     def handle(self, cmd):
         cid = cmd["id"]
@@ -498,12 +627,14 @@ class Runner:
             if e.status == 0:
                 self.seen.discard(cid)  # network problem: retry on the next heartbeat
             return
+        self.running = cid
         self.busy.set()
 
         def work():
             try:
                 execute_command(self.srv, self.token, cid, info, cmd.get("deviceId") or info.get("deviceId"), self.cancel)
             finally:
+                self.running = ""
                 self.busy.clear()
         threading.Thread(target=work, name="wipe-" + cid, daemon=True).start()
 
@@ -512,7 +643,7 @@ class Runner:
         last_ok = None
         while not self.stop.is_set():
             try:
-                r = self.srv.heartbeat(self.token, list_drives(), socket.gethostname())
+                r = self.srv.heartbeat(self.token, list_drives(), socket.gethostname(), self.running)
                 if last_ok is not True:
                     log.info("Heartbeat OK")
                 last_ok = True
@@ -520,6 +651,7 @@ class Runner:
                 if cmd and cmd["id"] not in self.seen and not self.busy.is_set():
                     self.seen.add(cmd["id"])
                     self.handle(cmd)
+                self.upload_waiting()
             except ApiError as e:
                 if e.status == 401:
                     log.error("This computer's enrollment was revoked on the server. Removing local credentials and stopping.")
@@ -584,6 +716,20 @@ def cmd_run(_args) -> int:
     return runner.loop()
 
 
+def cmd_upload(_args) -> int:
+    """Used by the uninstaller: sends what is still waiting. Returns 1 if a certificate had to stay on this computer."""
+    setup_logging()
+    state = load_json(STATE_FILE, {})
+    for path in waiting_certificates():
+        try:
+            if not state.get("token"):
+                raise ApiError(0, "this computer is not enrolled")
+            upload(Server(state["server"], bool(state.get("allowHttp"))), state["token"], path)
+        except ApiError as e:
+            log.error("%s was not uploaded: %s", path.name, e)
+    return 1 if waiting_certificates() else 0
+
+
 def cmd_info(_args) -> int:
     state = load_json(STATE_FILE, {})
     print(json.dumps({"version": APP_VERSION, "enrolled": bool(state.get("token")), "server": state.get("server"),
@@ -602,6 +748,8 @@ def main(argv=None) -> int:
     e.set_defaults(fn=cmd_enroll)
     r = sub.add_parser("run", help="run the agent loop (this is what the service runs)")
     r.set_defaults(fn=cmd_run)
+    u = sub.add_parser("upload", help="upload certificates that are still on this computer")
+    u.set_defaults(fn=cmd_upload)
     i = sub.add_parser("info", help="print status and detected drives")
     i.set_defaults(fn=cmd_info)
     a = ap.parse_args(argv)

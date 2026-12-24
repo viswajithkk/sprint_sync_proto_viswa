@@ -8,6 +8,7 @@ First public beta.
 
 **Server and website**
 - Devices, certificates, users with three roles (Admin, Technician, Auditor), logs and a hash-chained audit log.
+- A certificate counts only for the device its computer is enrolled as, and must have real dates.
 - Public verification of a certificate by ID, hash, transaction or file, without signing in.
 - Certificate fingerprints recorded by a smart contract on a local test blockchain.
 - Live 3D blockchain map, with a 2D map as the alternative.
@@ -15,6 +16,8 @@ First public beta.
 - Docker setup with HTTPS, for a domain or a public IP address.
 
 **Desktop app (Windows and Linux)**
+- Refuses files that are in use or have a second name in another folder (hard links) before anything is erased.
+- Uploads certificates by itself until the server has them, then deletes the files from the computer.
 - Wipe with a dry run, a typed confirmation, read-back verification and a certificate.
 - Installers for Windows 10/11 and for Ubuntu 22.04+ / Debian 12+.
 - Light and dark look around one moving circle that shows the state.

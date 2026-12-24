@@ -41,11 +41,27 @@ as_user python3 -I /tmp/wipe.py
 
 # Removal deletes the token and keeps the certificates; an update keeps both
 as_user mkdir -p "$DATA/certificates"
-as_user sh -c "echo '{}' > $DATA/agent_state.json; echo '{}' > $DATA/certificates/keep.json"
+as_user sh -c "echo '{}' > $DATA/agent_state.json; echo '{}' > $DATA/certificates/keep.json; echo '{}' > $DATA/certificates/submissions.json"
 apt-get install -y -qq --reinstall "$DEB" >/dev/null 2>&1
 [ -f "$DATA/agent_state.json" ] || fail "an update removed the enrollment"
 apt-get remove -y -qq secure-data-wipe >/dev/null 2>&1
 [ ! -e "$DATA/agent_state.json" ] || fail "the token is still there after removal"
-[ -f "$DATA/certificates/keep.json" ] || fail "removal deleted the certificates"
+[ -f "$DATA/certificates/keep.json" ] || fail "removal deleted a certificate that was not uploaded"
+[ ! -e "$DATA/certificates/submissions.json" ] || fail "the list of uploaded certificates is still there after removal"
 [ ! -e /usr/bin/secure-data-wipe ] || fail "the command is still there after removal"
+
+# The background agent's uninstaller: only certificates that could not be uploaded stay
+export SDW_DIR=/opt/sdw-test
+for waiting in yes no; do
+  mkdir -p "$SDW_DIR/certificates"
+  cp /src/secure-data-wipe-agent/secure_data_wipe_headless.py "$SDW_DIR/"
+  echo '{"token":"x","server":"http://127.0.0.1:9","agentId":"x"}' > "$SDW_DIR/agent_state.json"
+  cert="$SDW_DIR/certificates/SecureDataWipe-x@CMD-1.json"
+  [ $waiting = no ] || echo '{"certificate_id":"x","certificate_hash":"x"}' > "$cert"
+  bash /src/secure-data-wipe-agent/uninstall.sh >/dev/null 2>&1 || fail "uninstall of the background agent"
+  [ ! -e "$SDW_DIR/agent_state.json" ] || fail "the background agent's token is still there"
+  if [ $waiting = yes ]; then [ -f "$cert" ] || fail "a certificate that was not uploaded was deleted"; rm -rf "$SDW_DIR"
+  else [ ! -e "$SDW_DIR" ] || fail "the background agent's folder is still there"; fi
+done
+echo "background agent uninstalled"
 echo "LINUX PACKAGE OK"

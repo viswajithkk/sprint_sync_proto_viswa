@@ -1,12 +1,13 @@
 #!/bin/sh
 # On removal (not on an update), delete each user's secret enrollment token and settings.
-# The certificates stay: they are the proof of erasure.
+# Certificates that are not uploaded yet stay: they are the only proof of those wipes.
 set -e
 if [ "$1" = remove ]; then
   getent passwd | while IFS=: read -r user _ uid _ _ home _; do
     if [ "$uid" -ne 0 ] && [ "$uid" -lt 1000 ]; then continue; fi
     dir="$home/.local/share/secure-data-wipe"
     # As that user, never as root: the folder is under the user's control
-    if [ -d "$dir" ]; then runuser -u "$user" -- rm -f "$dir/agent_state.json" "$dir/agent_config.json" || true; fi
+    if [ -d "$dir" ]; then runuser -u "$user" -- rm -f "$dir/agent_state.json" "$dir/agent_config.json" "$dir/certificates/submissions.json" || true
+      runuser -u "$user" -- rmdir "$dir/certificates" "$dir" 2>/dev/null || true; fi
   done
 fi

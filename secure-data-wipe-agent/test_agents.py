@@ -2,6 +2,7 @@
 Only for a throwaway server. It wipes sample files that it creates itself in a temporary folder.
     BASE=http://127.0.0.1:3000 ADMIN_PASSWORD=... TECH_PASSWORD=... python3 test_agents.py        (Linux without a screen: xvfb-run -a python3 ...)
 """
+import http.server
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -76,6 +78,134 @@ def command(cid):
     return next(c for c in web("/commands") if c["id"] == cid)
 
 
+def load_agent(name, file):
+    spec = importlib.util.spec_from_file_location(name, file)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def cert_files(folder):
+    return sorted(p.name for p in folder.glob("SecureDataWipe-*.json"))
+
+
+class Engine(unittest.TestCase):
+    """What may never happen in a wipe, checked in both agents."""
+
+    @classmethod
+    def setUpClass(cls):
+        app = TMP / "engine"
+        app.mkdir()
+        cls.service = load_agent("engine_service", shutil.copy(HERE / "secure_data_wipe_headless.py", app))
+        cls.desktop = load_agent("engine_desktop", HERE / "secure_data_wipe_agent.py")
+        go = cls.service.threading.Event()
+        cls.wipes = {
+            "service": (cls.service, lambda t: cls.service.run_wipe(str(t), "op", "D", "DOD_3PASS", lambda *a: None, go, "CMD-1")),
+            "desktop": (cls.desktop, lambda t: cls.desktop.run_wipe(str(t), "op", "D", "DOD_3PASS", None, lambda *a: None, lambda *a: None, go))}
+
+    def untouched(self, folder):
+        self.assertEqual([(folder / f).read_bytes() for f in ("a.txt", "sub/b.bin")], [b"sample" * 5000] * 2)
+
+    def test_hard_link(self):
+        for name, (module, wipe) in self.wipes.items():
+            with self.subTest(name):
+                folder, outside = sample("link-" + name), TMP / ("outside-" + name)
+                outside.write_bytes(b"keep me")
+                os.link(outside, folder / "sub" / "second-name")
+                with self.assertRaisesRegex(PermissionError, "hard link"):
+                    wipe(folder)
+                self.untouched(folder)
+                self.assertEqual(outside.read_bytes(), b"keep me")
+
+    def test_file_in_use(self):
+        for name, (module, wipe) in self.wipes.items():
+            with self.subTest(name):
+                folder = sample("use-" + name)
+                real, busy = module._open_alone, folder / "sub" / "b.bin"
+                if os.name == "nt":
+                    with open(busy, "rb"):                # really open in another place
+                        with self.assertRaisesRegex(PermissionError, "in use"):
+                            wipe(folder)
+                else:                                     # Linux does not lock files: act as if it did
+                    def locked(p):
+                        if p == busy:
+                            raise PermissionError(13, "locked")
+                        real(p)
+                    with mock.patch.object(module, "_open_alone", locked), self.assertRaisesRegex(PermissionError, "in use"):
+                        wipe(folder)
+                self.untouched(folder)
+
+    def test_stopped_halfway_is_a_failure(self):
+        for name, (module, wipe) in self.wipes.items():
+            with self.subTest(name):
+                folder, real = sample("half-" + name), module.wipe_file
+
+                def fails(path, *a):
+                    if path.name == "b.bin":
+                        raise PermissionError(13, "taken by another program")
+                    return real(path, *a)
+                with mock.patch.object(module, "wipe_file", fails), self.assertRaisesRegex(module.PartlyWiped, "already overwritten"):
+                    wipe(folder)
+        srv = mock.Mock()                                 # and the website hears "failed", not "completed, 1 skipped"
+        folder = sample("half-report")
+        with mock.patch.object(self.service, "wipe_file", side_effect=PermissionError(13, "taken")):
+            self.command(srv, folder)
+        self.assertEqual(srv.result.call_args[0][2:3] + (srv.result.call_args[0][4],), ("failed", []))
+
+    def command(self, srv, folder):
+        info = {"scope": "folders", "paths": [str(folder)], "method": "DOD_3PASS", "requestedBy": "admin"}
+        self.service.execute_command(srv, "token", "CMD-1", info, "D", self.service.threading.Event())
+
+    def test_a_garbled_reply_is_a_network_error(self):
+        class Garbled(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "500" if self.path.endswith("cut") else "7")
+                self.end_headers()
+                self.wfile.write(b"<html/>")
+
+            def log_message(self, *a):
+                pass
+        web_server = http.server.HTTPServer(("127.0.0.1", 0), Garbled)
+        threading.Thread(target=web_server.serve_forever, daemon=True).start()
+        try:
+            desktop = self.desktop.Server()
+            desktop.url = "http://127.0.0.1:%d" % web_server.server_port
+            for name, module, srv in (("desktop", self.desktop, desktop), ("service", self.service, self.service.Server(desktop.url, True))):
+                for path in ("/html", "/cut"):
+                    with self.subTest(name + path), self.assertRaises(module.ApiError) as caught:
+                        srv._req("GET", path)
+                    self.assertEqual(caught.exception.status, 0)
+        finally:
+            web_server.shutdown()
+            web_server.server_close()
+
+    def test_nothing_wiped_is_a_failure(self):
+        srv = mock.Mock()
+        self.command(srv, TMP / "does-not-exist")
+        self.assertEqual(srv.result.call_args[0][2], "failed")
+
+    def test_certificate_waits_until_the_server_has_it(self):
+        s, srv, folder = self.service, mock.Mock(), sample("upload")
+        shutil.rmtree(s.CERT_DIR, ignore_errors=True)
+        srv.certificate.side_effect = s.ApiError(0, "no network")
+        with mock.patch.object(s.time, "sleep"):
+            self.command(srv, folder)
+        self.assertEqual((srv.certificate.call_count, len(cert_files(s.CERT_DIR))), (3, 1))
+        self.assertIn("not uploaded yet", srv.result.call_args[0][3])
+        runner = s.Runner({"server": "https://example.org", "token": "token"})
+        runner.srv = srv
+        srv.certificate.side_effect, srv.has.return_value = s.ApiError(409, "Already registered"), False
+        runner.upload_waiting()                           # "already there", but the server cannot show it: keep the file
+        self.assertEqual(len(cert_files(s.CERT_DIR)), 1)
+        runner.refused.clear()
+        srv.certificate.side_effect = None
+        runner.upload_waiting()
+        self.assertEqual(cert_files(s.CERT_DIR), [])
+        self.assertEqual(srv.certificate.call_args[0][1], "CMD-1")
+
+
 class Agents(unittest.TestCase):
     def assert_wiped(self, cid, folder, seconds=60, tick=lambda: time.sleep(.2)):
         c = until(lambda: (lambda x: x if x["status"] in ("completed", "failed", "cancelled") else None)(command(cid)), "remote wipe", seconds, tick)
@@ -114,6 +244,7 @@ class Agents(unittest.TestCase):
             c = self.assert_wiped(cid, gone)
             self.assertEqual([s["path"] for s in c["result"]["skipped"]], [str(app)])
             self.assertTrue(Path(script).exists() and (keep / "a.txt").exists())
+            self.assertEqual(cert_files(app / "certificates"), [], "the server has the certificate, so its file must be gone")
 
             if os.name != "nt":
                 p.send_signal(signal.SIGTERM)
@@ -124,10 +255,8 @@ class Agents(unittest.TestCase):
             p.wait()
 
     def test_desktop_agent(self):
-        spec = importlib.util.spec_from_file_location("agent", HERE / "secure_data_wipe_agent.py")
-        agent = importlib.util.module_from_spec(spec)
-        sys.modules["agent"] = agent
-        spec.loader.exec_module(agent)
+        agent = load_agent("agent", HERE / "secure_data_wipe_agent.py")
+        shutil.rmtree(agent.CERT_DIR, ignore_errors=True)
         url = agent.server_url(BASE, True)
         prompts, app = [], agent.App()
         tick = lambda: (app.update(), time.sleep(.05))
@@ -180,6 +309,16 @@ class Agents(unittest.TestCase):
             self.assertIn("anchored", app.submit_one(path, cert))
             self.assertEqual(web("/verify/" + cert["certificate_id"])["status"], "VALID")
 
+            self.assertEqual(cert_files(agent.CERT_DIR), [], "uploaded, so the file must be gone")
+            app.refresh_certs()
+            self.assertTrue(app.ctree.exists(cert["certificate_id"]), "still in the list")
+
+            folder = sample("desk-later")                    # wiped without an upload: the app sends it by itself
+            app.up_next = 0
+            path, cert = agent.run_wipe(str(folder), "tech", "DESK-1", "DOD_3PASS", 2, lambda *a: None, lambda *a: None, agent.threading.Event())
+            until(lambda: not path.exists(), "automatic upload", tick=tick)
+            self.assertEqual(web("/verify/" + cert["certificate_id"])["status"], "VALID")
+
             folder = sample("desk-remote")                    # remote wipe: a wrong code first, then the right one
             cid, code = request_wipe(agent_id, "DESK-1", folder)
             answers = ["000-000" if code != "000-000" else "111-111", code]
@@ -188,6 +327,7 @@ class Agents(unittest.TestCase):
                 self.assertTrue((folder / "a.txt").exists())
                 self.assert_wiped(cid, folder, tick=tick)
             self.assertIn(str(folder), prompts[0])            # the person sees what will be erased
+            self.assertEqual(cert_files(agent.CERT_DIR), [])
 
             app.on_close()
             self.assertFalse(online(agent_id), "still online after the app closed")

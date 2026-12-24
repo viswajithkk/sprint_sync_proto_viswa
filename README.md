@@ -51,7 +51,8 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Overwrite with read-back verification. Files are deleted only after **every** file has been overwritten and verified.
 - Methods: DoD-style 3-pass (00, FF, random), NIST 800-88 Clear (1-pass zeros), Random 3-pass.
 - Refuses drive roots, Windows/Program Files/ProgramData, your whole profile folder, its own folder, and links/junctions.
-- Works offline: certificates are kept locally and submitted later.
+- Checks every file first: if one is in use or has a second name elsewhere (hard link), nothing in that target is erased.
+- Works offline: certificates wait on the computer until they are uploaded. Once the server has one, its file is deleted from the computer.
 
 **Unattended service agent (Windows + Linux)**
 - `secure_data_wipe_headless.py` runs with no window: a systemd service on Linux, a SYSTEM scheduled task on Windows.

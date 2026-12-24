@@ -46,6 +46,9 @@ Name: "{autodesktop}\Secure Data Wipe"; Filename: "{app}\Secure Data Wipe.exe"; 
 Filename: "{app}\Secure Data Wipe.exe"; Description: "Open Secure Data Wipe"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Remove the secret enrollment token and the settings. The certificates stay: they are the proof of erasure.
+; Remove the secret enrollment token and the settings. Certificates that are not uploaded yet stay: they are the only proof of those wipes.
 Type: files; Name: "{localappdata}\SecureDataWipe\agent_state.json"
 Type: files; Name: "{localappdata}\SecureDataWipe\agent_config.json"
+Type: files; Name: "{localappdata}\SecureDataWipe\certificates\submissions.json"
+Type: dirifempty; Name: "{localappdata}\SecureDataWipe\certificates"
+Type: dirifempty; Name: "{localappdata}\SecureDataWipe"

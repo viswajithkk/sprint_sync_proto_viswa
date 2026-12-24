@@ -23,6 +23,7 @@ async function resolveTarget(rel) {
 }
 async function collect(abs, r) {
   const st = await fsp.lstat(abs);
+  if (st.isFile() && st.nlink > 1) throw httpError(400, `File has another name elsewhere (hard link): ${relOf(r, abs)}`);
   if (st.isFile()) return { type: "file", files: [{ abs, rel: relOf(r, abs), size: st.size }], dirs: [] };
   if (!st.isDirectory()) throw httpError(400, "Only regular files and folders can be wiped");
   const files = [], dirs = [abs];
@@ -31,7 +32,7 @@ async function collect(abs, r) {
       const p = path.join(d, e.name);
       if (e.isSymbolicLink()) throw httpError(400, `Symbolic link inside target not allowed: ${relOf(r, p)}`);
       if (e.isDirectory()) { dirs.push(p); await walk(p); }
-      else if (e.isFile()) files.push({ abs: p, rel: relOf(r, p), size: (await fsp.stat(p)).size });
+      else if (e.isFile()) { const s = await fsp.stat(p); if (s.nlink > 1) throw httpError(400, `File has another name elsewhere (hard link): ${relOf(r, p)}`); files.push({ abs: p, rel: relOf(r, p), size: s.size }); }
       else throw httpError(400, `Unsupported file type: ${relOf(r, p)}`);
     }
   };
