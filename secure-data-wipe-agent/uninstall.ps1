@@ -15,6 +15,7 @@ $script = Join-Path $dir 'secure_data_wipe_headless.py'
 $certs = Join-Path $dir 'certificates'
 if ($py -and (Test-Path $script) -and (Test-Path "$certs\*.json")) {
   try { & $py -I $script upload | Out-Host } catch { Write-Warning "Could not upload the waiting certificates: $_" }
+  $global:LASTEXITCODE = 0                            # the check below decides, so a failed upload is not a failed uninstall
 }
 if (Test-Path "$certs\*.json") {
   Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.Name -ne 'certificates' } | Remove-Item -Recurse -Force
