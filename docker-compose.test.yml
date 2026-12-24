@@ -46,5 +46,6 @@ services:
     environment:
       <<: *passwords
       BASE: https://sdw-test.internal
+      AGENT_BASE: http://api:3000       # the agents do not accept a self-made certificate
       NODE_TLS_REJECT_UNAUTHORIZED: "0" # accept that test certificate
       NODE_NO_WARNINGS: "1"

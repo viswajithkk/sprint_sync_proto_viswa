@@ -42,7 +42,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 HEARTBEAT_SECONDS = 10
 FROZEN = bool(getattr(sys, "frozen", False))                              # True in the installed Windows app
 APP_DIR = Path(sys.executable if FROZEN else __file__).resolve().parent   # the program itself
@@ -415,7 +415,14 @@ class Server:
         return self._req("POST", "/api/agent/enroll", {"code": code, "hostname": hostname, "os": os_name, "agentVersion": APP_VERSION}, auth=False)
 
     def heartbeat(self, bearer, drives, hostname):
-        return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION}, auth=False, timeout=15, bearer=bearer)
+        return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION}, auth=False, timeout=8, bearer=bearer)
+
+    def offline(self, bearer):
+        """Tell the website at once that this computer is going offline. Without it, the website notices after 30 s."""
+        try:
+            self._req("POST", "/api/agent/offline", {}, auth=False, timeout=3, bearer=bearer)
+        except Exception:
+            pass
 
     def cmd_accept(self, bearer, cid, code):
         return self._req("POST", f"/api/agent/commands/{cid}/accept", {"code": code}, auth=False, bearer=bearer)
@@ -515,6 +522,7 @@ class App(tk.Tk):
         self.cmd_running = False
         self.style_ui()
         self.build()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(80, self.pump)
         self.refresh_certs()
         self.set_conn()
@@ -584,6 +592,9 @@ class App(tk.Tk):
         self.pill = tk.Label(head, text="", font=("Segoe UI", 10, "bold"), padx=14, pady=5, cursor="hand2")
         self.pill.pack(side="right", padx=20)
         self.pill.bind("<Button-1>", lambda e: self.nb.select(self.tab_server))
+        self.pc_pill = tk.Label(head, text="", font=("Segoe UI", 10, "bold"), padx=14, pady=5, cursor="hand2")
+        self.pc_pill.pack(side="right")
+        self.pc_pill.bind("<Button-1>", lambda e: self.nb.select(self.tab_server))
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=14, pady=(12, 12))
@@ -924,9 +935,9 @@ class App(tk.Tk):
 
     def set_conn(self):
         if self.server.token:
-            self.pill.config(text=f"Connected: {self.server.user['username']} ({self.server.user['role']})", bg="#157347", fg="white")
+            self.pill.config(text=f"Signed in: {self.server.user['username']} ({self.server.user['role']})", bg="#157347", fg="white")
         else:
-            self.pill.config(text="Not connected - click to connect", bg="#8a5a00", fg="white")
+            self.pill.config(text="Not signed in", bg="#8a5a00", fg="white")
 
     def do_connect(self):
         url, user, pw, allow_http = self.url.get(), self.user.get().strip(), self.pw.get(), bool(self.allow_http.get())
@@ -997,8 +1008,28 @@ class App(tk.Tk):
             return f"Upload failed: {e}"
 
     # ---------- enrollment + heartbeat
+    def set_pc(self, online=None):
+        """The same status the website shows for this computer."""
+        text, bg = ("This PC: not enrolled", "#5b6577") if not self.agent_state.get("token") else \
+            ("This PC: connecting...", "#5b6577") if online is None else ("This PC: Online", "#157347") if online else ("This PC: Offline", "#b42318")
+        self.pc_pill.config(text=text, bg=bg, fg="white")
+
+    def on_close(self):
+        self.hb_stop.set()
+        self.withdraw()
+        self.say_offline()
+        self.destroy()
+
+    def say_offline(self):
+        st = self.agent_state
+        if st.get("token"):
+            srv = Server()
+            srv.url = st["server"]
+            srv.offline(st["token"])
+
     def update_enroll_label(self, extra=""):
         st = self.agent_state
+        self.set_pc()
         if st.get("token"):
             self.enr_lbl.config(foreground=OK, text=f"Enrolled as {st.get('agentId')} on {st.get('server')}. {extra or 'Sending a heartbeat every 10 seconds.'}")
         else:
@@ -1043,6 +1074,7 @@ class App(tk.Tk):
         if not messagebox.askyesno("Forget enrollment", "Stop sending heartbeats from this computer?\n(An Admin should also revoke it on the website.)"):
             return
         self.hb_stop.set()
+        self.say_offline()
         self.agent_state = {}
         try:
             STATE_FILE.unlink()
@@ -1084,6 +1116,7 @@ class App(tk.Tk):
     def hb_status(self, ok, msg):
         self.log("Heartbeat: " + msg)
         self.update_enroll_label("Sending a heartbeat every 10 seconds." if ok else f"Server not reachable: {msg}")
+        self.set_pc(ok)
 
     def agent_revoked(self):
         self.log("This computer's enrollment was revoked on the server.")

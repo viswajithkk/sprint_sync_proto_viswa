@@ -66,4 +66,8 @@ async function recentBlocks(n) {
   }
   return out;
 }
-module.exports = { ensure, anchor, lookup, status, recentBlocks };
+async function block(n) {
+  const b = await provider.getBlock(n, false);
+  return b && { number: b.number, hash: b.hash, parentHash: b.parentHash, timestamp: b.timestamp, transactions: b.transactions.length };
+}
+module.exports = { block, ensure, anchor, lookup, status, recentBlocks };

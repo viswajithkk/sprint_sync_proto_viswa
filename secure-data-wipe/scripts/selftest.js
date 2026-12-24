@@ -46,6 +46,8 @@ async function api(p, { method = "GET", body, auth = true } = {}) {
   r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId } }); ok(r.status === 403, "unsigned certificate rejected");
   r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId, agentId: agent.agentId, signature } }); ok(r.status === 201 && r.data.anchor_status === "anchored", "agent certificate ingested + anchored");
   r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, agentId: agent.agentId, signature } }); ok(r.status === 409, "duplicate certificate rejected");
+  r = await api("/blockchain/map"); const onMap = r.data.certificates.filter(x => [job.certificate_id, ag.certificate_id].includes(x.id)); ok(onMap.length === 2 && onMap.every(x => x.anchor_status === "anchored" && x.block_number > 0), "blockchain map shows both certificates in their blocks");
+  r = await api("/blockchain/blocks/" + onMap[0].block_number); ok(/^0x[0-9a-f]{64}$/.test(r.data.hash || "") && r.data.transactions === 1, "block details come from the blockchain");
   r = await api("/auth/login", { method: "POST", body: { username: "auditor", password: AUDITOR_PASSWORD }, auth: false }); token = r.data.token;
   r = await api("/audit/verify"); ok(r.data.ok, `audit hash-chain intact (${r.data.checked} entries)`);
   r = await api("/devices", { method: "POST", body: { id: "X1", serial: "1", model: "m" } }); ok(r.status === 403, "auditor cannot register devices (RBAC)");

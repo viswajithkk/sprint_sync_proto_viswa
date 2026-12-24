@@ -110,3 +110,48 @@ test("the public health page shows only that the server is up", async t => {
   assert.deepEqual((await s.api("/api/health")).data, { ok: true });
   assert.ok((await s.api("/api/health", { token: await s.login("auditor", PW.AUDITOR_PASSWORD) })).data.blockchain);
 });
+async function enroll(s, admin, body = {}) {
+  const code = (await s.api("/api/agents/enroll-code", { token: admin, body })).data.code;
+  return (await s.api("/api/agent/enroll", { body: { code, hostname: "PC" } })).data;
+}
+const beat = (s, a) => s.api("/api/agent/heartbeat", { token: a.token, body: { drives: [], hostname: "PC" } });
+test("every page shows the same connection status, and it follows the agent", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD);
+  await s.api("/api/devices", { token: admin, body: { id: "LAP-001", serial: "S1", model: "M" } });
+  const a = await enroll(s, admin, { deviceId: "LAP-001" });
+  const online = async () => { const g = async u => (await s.api(u, { token: admin })).data, seen = [(await g("/api/agents"))[0], (await g("/api/devices"))[0].connection, (await g("/api/blockchain/map")).devices[0].connection].map(x => x.online); assert.equal(new Set(seen).size, 1, "pages disagree"); return seen[0]; };
+  assert.equal(await online(), false);                                   // enrolled, but not heard from yet
+  await beat(s, a); assert.equal(await online(), true);
+  await s.api("/api/agent/offline", { token: a.token, body: {} }); assert.equal(await online(), false);   // app closed: at once
+  await beat(s, a); assert.equal(await online(), true);                  // opened again
+  const D = require("better-sqlite3"), db = new D(path.join(s.dir, "securedatawipe.db"));
+  const silent = sec => db.prepare("UPDATE agents SET last_seen=?").run(new Date(Date.now() - sec * 1000).toISOString());
+  silent(20); assert.equal(await online(), true); silent(31); assert.equal(await online(), false);   // power or network lost
+  db.close();
+  assert.equal((await s.api("/api/agent/offline", { body: {}, token: "wrong" })).status, 401);
+  await beat(s, a); await s.api("/api/agents/" + a.agentId, { method: "DELETE", token: admin });
+  assert.equal((await s.api("/api/devices", { token: admin })).data[0].connection, null);   // revoked
+});
+test("linking a computer to a device never turns off its wipe confirmation code", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin);
+  await s.api("/api/devices", { token: admin, body: { id: "LAP-001", serial: "S1", model: "M" } });
+  const patch = (body, token = admin) => s.api("/api/agents/" + a.agentId, { method: "PATCH", token, body }), agent = async () => (await s.api("/api/agents", { token: admin })).data[0];
+  assert.equal((await patch({ deviceId: "NOPE" })).status, 404);
+  assert.equal((await patch({ deviceId: "LAP-001" }, await s.login("tech", PW.TECH_PASSWORD))).status, 403);
+  assert.equal((await patch({ deviceId: "LAP-001" })).status, 200);
+  assert.deepEqual([(await agent()).device_id, (await agent()).require_confirm], ["LAP-001", true]);
+  await patch({ requireConfirm: false }); assert.deepEqual([(await agent()).device_id, (await agent()).require_confirm], ["LAP-001", false]);
+  await patch({ deviceId: "" }); assert.equal((await agent()).device_id, null);
+});
+test("the blockchain map needs a login, hides secrets and works while the blockchain is offline", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), tech = await s.login("tech", PW.TECH_PASSWORD), a = await enroll(s, admin), c = makeCert([1024]);
+  assert.equal((await s.api("/api/blockchain/map")).status, 401);
+  const signature = crypto.createHmac("sha256", crypto.createHmac("sha256", a.token).update("secure-data-wipe-certificate-v1").digest("hex")).update(c.certificate_hash).digest("hex");
+  assert.equal((await s.api("/api/certificates/ingest", { token: tech, body: { certificate: c, agentId: a.agentId, signature } })).status, 201);
+  const r = await s.api("/api/blockchain/map", { token: await s.login("auditor", PW.AUDITOR_PASSWORD) });
+  assert.equal(r.status, 200); assert.equal(r.data.status.reachable, false); assert.equal(r.data.total, 1);
+  assert.deepEqual([r.data.certificates[0].id, r.data.certificates[0].anchor_status], [c.certificate_id, "pending"]);
+  assert.ok(!JSON.stringify(r.data).includes(a.token) && !/sign_key|token_hash/.test(JSON.stringify(r.data)));
+  assert.equal((await s.api("/api/blockchain/blocks/1", { token: tech })).status, 503);
+  assert.equal((await s.api("/api/blockchain/blocks/x", { token: tech })).status, 400);
+});

@@ -33,11 +33,13 @@ jobs:
         run: |
           python - <<'PY'
           import ast
-          for name, version in (("secure_data_wipe_headless.py", (3, 8)), ("secure_data_wipe_agent.py", (3, 11))):
+          for name, version in (("secure_data_wipe_headless.py", (3, 8)), ("secure_data_wipe_agent.py", (3, 10))):
               with open("secure-data-wipe-agent/" + name, encoding="utf-8") as f:
                   ast.parse(f.read(), name, feature_version=version)
               print("ok", name)
           PY
+      - name: Website code
+        run: for f in secure-data-wipe/public/*.js; do node --check "$f"; done
       - name: Linux scripts
         run: shellcheck --severity=error secure-data-wipe-agent/*.sh secure-data-wipe/deploy/*.sh installer/linux/*.sh installer/linux/prerm installer/linux/secure-data-wipe
       - name: Windows scripts

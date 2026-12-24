@@ -39,7 +39,9 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - **Public verification** (no login): by certificate ID, hash or transaction hash, or by uploading a certificate file.
   Results: `VALID`, `TAMPERED`, `NOT_ON_CHAIN`, `INVALID`, `CHAIN_UNAVAILABLE`, `NOT_FOUND`. Shareable link: `/#verify=<certificate-id>`.
 - Hash-chained, append-only **audit log** with a one-click chain integrity check.
-- Blockchain tab: one real node plus clearly labelled **simulated** nodes, contract details, latest blocks.
+- **Blockchain map**: devices, certificates and blocks as a live map. Click a certificate to check it, drag across the timeline to filter by date,
+  search, or try to tamper with a copy and watch the check fail. Contract details and the latest blocks are below it.
+- **Connection status** on Devices, Connected and the map comes from one rule: online means heard from in the last 30 seconds. Closing the agent shows Offline at once.
 
 **Desktop app (Windows + Linux)**
 - Dry-run scan, typed confirmation phrase (`WIPE 12 FILES`) and a final dialog before anything is touched.
@@ -234,3 +236,7 @@ Data lives in `data/securedatawipe.db` (SQLite, back it up). Configuration lives
 ## Contributing and license
 
 Contribution guidelines and the license will be added before the first public release.
+
+## License
+
+[MIT](LICENSE)

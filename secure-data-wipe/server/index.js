@@ -94,7 +94,7 @@ app.patch("/api/users/:id", A, ADMIN, (req, res) => {
 });
 
 // ================= devices =================
-app.get("/api/devices", A, (req, res) => res.json(db.prepare("SELECT * FROM devices ORDER BY created_at DESC").all()));
+app.get("/api/devices", A, (req, res) => { const m = deviceConnections(); res.json(db.prepare("SELECT * FROM devices ORDER BY created_at DESC").all().map(d => ({ ...d, connection: m.get(d.id) || null }))); });
 app.get("/api/devices/:id", A, (req, res) => {
   const d = db.prepare("SELECT * FROM devices WHERE id=?").get(req.params.id);
   if (!d) throw httpError(404, "Device not found");
@@ -295,7 +295,19 @@ app.get("/api/audit", A, READ_AUDIT, (req, res) => res.json(db.prepare("SELECT s
 app.get("/api/audit/verify", A, READ_AUDIT, (req, res) => res.json(verifyAudit()));
 
 // ================= connected agents: enrollment, heartbeat, list =================
-const ONLINE_MS = 45000, CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+// Agents report every 10 s. A computer is online if it was heard from in the last 30 s and has not said goodbye since.
+// This is the only place that decides it, so every page shows the same status.
+const ONLINE_MS = 30000;
+const connection = a => { const seen = a.last_seen ? Date.now() - Date.parse(a.last_seen) : null;
+  return { online: seen !== null && seen < ONLINE_MS && !a.offline_at, seen_seconds: seen === null ? null : Math.max(0, Math.round(seen / 1000)) }; };
+function deviceConnections() {   // device ID -> its most recently seen computer
+  const m = new Map();
+  for (const a of db.prepare("SELECT device_id,hostname,last_seen,offline_at FROM agents WHERE revoked=0 AND device_id IS NOT NULL ORDER BY last_seen").all()) {
+    const c = { hostname: a.hostname, ...connection(a) }, old = m.get(a.device_id); if (!old || c.online || !old.online) m.set(a.device_id, c);
+  }
+  return m;
+}
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const sha = v => crypto.createHash("sha256").update(v).digest("hex");
 const newCode = () => { let c = ""; for (const b of crypto.randomBytes(8)) c += CODE_CHARS[b % CODE_CHARS.length]; return c.slice(0, 4) + "-" + c.slice(4); };
 // Each agent signs its certificates with a key derived from its secret token (same derivation in secure_data_wipe_agent.py).
@@ -306,6 +318,7 @@ function agentAuth(req, res, next) {
   const a = db.prepare("SELECT * FROM agents WHERE token_hash=? AND revoked=0").get(sha(h.slice(7)));
   if (!a) return next(httpError(401, "Agent not recognised (revoked or unknown)"));
   if (!a.sign_key) { a.sign_key = signKey(h.slice(7)); db.prepare("UPDATE agents SET sign_key=? WHERE id=?").run(a.sign_key, a.id); }   // enrolled before signing existed
+  db.prepare("UPDATE agents SET last_seen=?, offline_at=NULL WHERE id=?").run(now(), a.id);   // any call counts as a sign of life, also during a long wipe
   req.agent = a; next();
 }
 // Admin creates a single-use code (valid 30 min); the agent exchanges it for its own secret token.
@@ -345,12 +358,12 @@ app.post("/api/agent/heartbeat", agentAuth, (req, res) => {
   }
   res.json({ ok: true, command, serverTime: now() });
 });
+app.post("/api/agent/offline", agentAuth, (req, res) => { db.prepare("UPDATE agents SET offline_at=? WHERE id=?").run(now(), req.agent.id); res.json({ ok: true }); });
 app.get("/api/agents", A, ADMIN, (req, res) => {
-  const t = Date.now();
   res.json(db.prepare("SELECT a.*, d.model AS device_model, d.serial AS device_serial FROM agents a LEFT JOIN devices d ON d.id=a.device_id WHERE a.revoked=0 ORDER BY a.enrolled_at DESC").all().map(a => ({
     id: a.id, device_id: a.device_id, device_model: a.device_model, device_serial: a.device_serial, require_confirm: !!a.require_confirm, hostname: a.hostname, os: a.os, agent_version: a.agent_version,
     drives: JSON.parse(a.drives), enrolled_at: a.enrolled_at, last_seen: a.last_seen, last_ip: a.last_ip,
-    online: !!a.last_seen && t - Date.parse(a.last_seen) < ONLINE_MS })));
+    ...connection(a) })));
 });
 app.delete("/api/agents/:id", A, ADMIN, (req, res) => {
   if (!db.prepare("UPDATE agents SET revoked=1 WHERE id=? AND revoked=0").run(req.params.id).changes) throw httpError(404, "Agent not found");
@@ -378,7 +391,15 @@ const okPath = p => typeof p === "string" && p.length >= 4 && p.length <= 300 &&
 app.patch("/api/agents/:id", A, ADMIN, (req, res) => {
   const a = db.prepare("SELECT * FROM agents WHERE id=? AND revoked=0").get(req.params.id);
   if (!a) throw httpError(404, "Agent not found");
-  const v = req.body && req.body.requireConfirm ? 1 : 0;
+  const b = req.body || {};
+  if (b.deviceId !== undefined) {                       // link the computer to a registered device, or unlink it
+    const dev = str(b.deviceId, 40) || null;
+    if (dev && !db.prepare("SELECT 1 FROM devices WHERE id=?").get(dev)) throw httpError(404, "Device not found");
+    db.prepare("UPDATE agents SET device_id=? WHERE id=?").run(dev, a.id);
+    audit(req.user, "Agent linked to device", `${a.id} (${a.hostname}): ${dev || "not linked"}`);
+  }
+  if (b.requireConfirm === undefined) return res.json({ ok: true, require_confirm: !!a.require_confirm });
+  const v = b.requireConfirm ? 1 : 0;
   db.prepare("UPDATE agents SET require_confirm=? WHERE id=?").run(v, a.id);
   audit(req.user, "Agent confirmation setting changed", `${a.id} (${a.hostname}): confirmation code on device ${v ? "ON" : "OFF"}`);
   res.json({ ok: true, require_confirm: !!v });
@@ -387,7 +408,7 @@ app.post("/api/agents/:id/commands", A, ADMIN, (req, res) => {
   sweepCommands();
   const a = db.prepare("SELECT a.*, d.serial AS device_serial FROM agents a LEFT JOIN devices d ON d.id=a.device_id WHERE a.id=? AND a.revoked=0").get(req.params.id);
   if (!a) throw httpError(404, "Agent not found");
-  if (!a.last_seen || Date.now() - Date.parse(a.last_seen) > ONLINE_MS) throw httpError(409, "That computer is offline");
+  if (!connection(a).online) throw httpError(409, "That computer is offline");
   if (db.prepare(`SELECT 1 FROM commands WHERE agent_id=? AND status IN (${ACTIVE.map(() => "?").join(",")})`).get(a.id, ...ACTIVE)) throw httpError(409, "This computer already has an active remote wipe request");
   const b = req.body || {}, scope = b.scope, method = b.method || "DOD_3PASS";
   if (!["folders", "data_drives"].includes(scope)) throw httpError(400, "Invalid scope");
@@ -496,6 +517,21 @@ app.get("/api/blockchain", A, wrap(async (req, res) => {
   const nodes = [{ id: "node-1", name: "Primary node", role: "Admin (this server)", real: true, status: st.reachable ? "online" : "offline", height: h, head }]
     .concat([["Auditor node", "Auditor"], ["Backup node", "Backup"], ["Regulator node", "Regulator"]].map(([name, role], i) => ({ id: `node-${i + 2}`, name, role, real: false, status: "simulated", height: h, head })));
   res.json({ status: st, blocks, nodes, note: "Only the primary node is a real running node. The other nodes are SIMULATED replicas shown for demonstration." });
+}));
+
+// Everything the blockchain map draws: registered devices, the newest certificates and the block that holds each one.
+const MAP_LIMIT = 500;
+app.get("/api/blockchain/map", A, wrap(async (req, res) => {
+  const m = deviceConnections(), certs = db.prepare("SELECT * FROM certificates ORDER BY issued_at DESC LIMIT ?").all(MAP_LIMIT);
+  res.json({ status: await chain.status(), total: db.prepare("SELECT COUNT(*) c FROM certificates").get().c,
+    devices: db.prepare("SELECT id,model,status FROM devices ORDER BY created_at").all().map(d => ({ ...d, connection: m.get(d.id) || null })),
+    certificates: certs.map(c => ({ id: c.id, device_id: c.device_id, hash: c.hash, operator_id: c.operator_id, algorithm: c.algorithm, issued_at: c.issued_at, anchor_status: c.anchor_status, block_number: c.block_number, tx_hash: c.tx_hash })) });
+}));
+app.get("/api/blockchain/blocks/:n", A, wrap(async (req, res) => {
+  if (!/^\d{1,12}$/.test(req.params.n)) throw httpError(400, "Invalid block number");
+  let b; try { b = await chain.block(Number(req.params.n)); } catch (e) { throw httpError(503, "The blockchain node can't be reached"); }
+  if (!b) throw httpError(404, "Block not found");
+  res.json(b);
 }));
 
 // ================= static + errors =================

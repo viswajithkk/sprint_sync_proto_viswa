@@ -7,7 +7,8 @@ FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6
 
 # ---- local dev blockchain: separate image, so Hardhat and its packages never ship with the API ----
 FROM base AS chain
-LABEL org.opencontainers.image.title="Secure Data Wipe dev chain"
+LABEL org.opencontainers.image.title="Secure Data Wipe dev chain" \
+      org.opencontainers.image.licenses="MIT"
 ENV HOME=/tmp
 WORKDIR /chain
 COPY secure-data-wipe/chain/package.json secure-data-wipe/chain/package-lock.json ./
@@ -28,6 +29,10 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 # ---- automated tests: only used by docker-compose.test.yml, never published ----
 FROM deps AS test
+# The desktop agent has a window, so its test needs a virtual screen
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-tk xvfb xauth \
+ && rm -rf /var/lib/apt/lists/*
 ENV HOME=/tmp
 COPY secure-data-wipe/server ./server
 COPY secure-data-wipe/public ./public
@@ -35,12 +40,14 @@ COPY secure-data-wipe/contract ./contract
 COPY secure-data-wipe/docs ./docs
 COPY secure-data-wipe/scripts ./scripts
 COPY secure-data-wipe/test ./test
+COPY secure-data-wipe-agent/secure_data_wipe_agent.py secure-data-wipe-agent/secure_data_wipe_headless.py secure-data-wipe-agent/test_agents.py ./agent/
 USER node
-CMD ["sh", "-c", "npm test -- --test-reporter=spec && npm run selftest"]
+CMD ["sh", "-c", "npm test -- --test-reporter=spec && npm run selftest && BASE=$AGENT_BASE xvfb-run -a python3 agent/test_agents.py"]
 
 # ---- API runtime (last stage, so it is the default target) ----
 FROM base AS api
 LABEL org.opencontainers.image.title="Secure Data Wipe" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="Verified data erasure with blockchain-anchored certificates"
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \

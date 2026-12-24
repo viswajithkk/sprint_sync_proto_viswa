@@ -46,7 +46,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-APP_VERSION = "2.4.0-svc"
+APP_VERSION = "2.5.0-svc"
 HEARTBEAT_SECONDS = 10
 CHUNK = 1024 * 1024
 BASE_DIR = Path(__file__).resolve().parent
@@ -399,6 +399,9 @@ class Server:
     def heartbeat(self, token, drives, hostname):
         return self._req("POST", "/api/agent/heartbeat", {"drives": drives, "hostname": hostname, "agentVersion": APP_VERSION}, bearer=token, timeout=15)
 
+    def offline(self, token):
+        return self._req("POST", "/api/agent/offline", {}, bearer=token, timeout=3)
+
     def accept(self, token, cid):
         return self._req("POST", "/api/agent/commands/%s/accept" % cid, {}, bearer=token)
 
@@ -536,6 +539,10 @@ class Runner:
                 if not self.busy.is_set():
                     break
                 time.sleep(1)
+        try:
+            self.srv.offline(self.token)    # the website shows Offline at once instead of after 30 s
+        except ApiError:
+            pass
         return 0
 
 

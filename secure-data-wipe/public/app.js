@@ -5,7 +5,7 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const fmt = v => v ? new Date(v).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
 const size = n => { n = Number(n) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; };
 const short = (h, n = 10) => h ? String(h).slice(0, n + 2) + "..." + String(h).slice(-6) : "-";
-let pollT = null;
+let pollT = null, chainMap = null;
 let token = sessionStorage.getItem("sdw_token"), me = null, view = "overview", config = {}, sel = { device: null };
 const ALL = ["Admin", "Technician", "Auditor"];
 const VIEWS = {
@@ -48,20 +48,21 @@ function enter() {
   show("overview");
 }
 function logout(silent) {
+  clearInterval(pollT); if (chainMap) { chainMap.destroy(); chainMap = null; }
   token = null; me = null; sessionStorage.removeItem("sdw_token");
   $("#app").classList.add("hidden"); $("#site").classList.remove("hidden"); window.scrollTo(0, 0); if (!silent) toast("Signed out");
 }
 async function show(v) {
   if (me && me.must_change) return mustChangePassword();
-  view = v; window.scrollTo(0, 0); clearInterval(pollT);
+  view = v; window.scrollTo(0, 0); clearInterval(pollT); if (chainMap) { chainMap.destroy(); chainMap = null; }
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
-  try { $("#content").innerHTML = `<div class="page">${await RENDER[v]()}</div>`; countUp(); if (v === "connected") pollT = setInterval(refreshConnected, 10000); } catch (e) { $("#content").innerHTML = `<div class="page"><div class="empty">${esc(e.message)}</div></div>`; }
+  try { $("#content").innerHTML = `<div class="page">${await RENDER[v]()}</div>`; countUp(); if (v === "blockchain") await openMap(); if (LIVE[v]) pollT = setInterval(refreshLive, 5000); } catch (e) { $("#content").innerHTML = `<div class="page"><div class="empty">${esc(e.message)}</div></div>`; }
 }
 function countUp() {
   document.querySelectorAll("[data-n]").forEach(el => { const to = +el.dataset.n, t0 = performance.now(); (function f(t) { const k = Math.min((t - t0) / 800, 1); el.textContent = Math.round(to * (1 - Math.pow(1 - k, 4))); if (k < 1) requestAnimationFrame(f); })(t0); });
 }
-function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem("ss.theme", t); } catch (e) {} }
-try { const t = localStorage.getItem("ss.theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem("sdw.theme", t); } catch (e) {} }
+try { const t = localStorage.getItem("sdw.theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 window.addEventListener("scroll", () => { const h = document.documentElement; $("#bar").style.width = (h.scrollTop / ((h.scrollHeight - h.clientHeight) || 1) * 100) + "%"; document.querySelectorAll(".nav").forEach(n => n.classList.toggle("sc", h.scrollTop > 8)); }, { passive: true });
 if (typeof IntersectionObserver === "function") {
   const io = new IntersectionObserver(es => es.forEach(x => { if (x.isIntersecting) { x.target.classList.add("in"); io.unobserve(x.target); } }), { threshold: .12 });
@@ -87,18 +88,18 @@ const RENDER = {
     if (sel.device && !devs.find(d => d.id === sel.device)) sel.device = null;
     const d = sel.device ? await api("/devices/" + encodeURIComponent(sel.device)) : null;
     return `${head("Inventory", "Devices", "Select a device to see its details and certificates. The Windows agent lists these devices when it connects.")}
-    <div class="bar"><input id="devSearch" data-filter="devrows" placeholder="Search devices"><span class="sp"></span><button class="btn" data-act="adddev">Add device</button></div>
+    <div class="bar"><input id="devSearch" data-filter="devrows" placeholder="Search devices"><span id="liveNote" class="mute"></span><span class="sp"></span><button class="btn" data-act="adddev">Add device</button></div>
     <div class="grid g2" style="grid-template-columns:minmax(0,3fr) minmax(0,2fr);align-items:start">
-    <div class="card" style="padding:20px"><div class="tw"><table><thead><tr><th>ID</th><th>Model</th><th>Department</th><th>Status</th></tr></thead><tbody id="devrows">
-      ${devs.map(x => `<tr class="pick ${x.id === sel.device ? "sel" : ""}" data-act="seldev" data-id="${esc(x.id)}" data-text="${esc((x.id + x.model + x.serial + x.department).toLowerCase())}"><td><b>${esc(x.id)}</b></td><td>${esc(x.model)}</td><td>${esc(x.department)}</td><td>${stat(x.status)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">No devices yet.</td></tr>`}</tbody></table></div></div>
+    <div class="card" style="padding:20px"><div class="tw"><table><thead><tr><th>ID</th><th>Model</th><th>Department</th><th>Status</th><th>Connection</th></tr></thead><tbody id="devrows">
+      ${devs.map(x => `<tr class="pick ${x.id === sel.device ? "sel" : ""}" data-act="seldev" data-id="${esc(x.id)}" data-text="${esc((x.id + x.model + x.serial + x.department).toLowerCase())}"><td><b>${esc(x.id)}</b></td><td>${esc(x.model)}</td><td>${esc(x.department)}</td><td data-st="${esc(x.id)}">${stat(x.status)}</td><td data-conn="${esc(x.id)}">${connPill(x.connection)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No devices yet.</td></tr>`}</tbody></table></div></div>
     <div class="card">${d ? `<h3>${esc(d.id)}</h3><div class="kv" style="grid-template-columns:1fr 1fr"><div><span>Serial</span><b>${esc(d.serial)}</b></div><div><span>Model</span><b>${esc(d.model)}</b></div><div><span>Storage</span><b>${esc(d.storage || "-")}</b></div><div><span>Department</span><b>${esc(d.department || "-")}</b></div><div><span>Status</span><b>${esc(d.status)}</b></div><div><span>Added</span><b>${fmt(d.created_at)}</b></div></div>
       <h3 style="margin-top:28px">Certificates</h3>${d.certificates.length ? d.certificates.map(c => `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)"><span style="font-size:13px">${fmt(c.issued_at)}</span><span><a class="link" data-act="viewcert" data-id="${esc(c.id)}">View</a></span></div>`).join("") : `<div class="mute">No certificates yet.</div>`}
       ${me.role === "Admin" ? `<div style="margin-top:22px"><button class="btn line sm" data-act="deldev" data-id="${esc(d.id)}">Delete device</button></div>` : ""}` : `<div class="empty">Select a device.</div>`}</div></div>`;
   },
   async connected() {
     const [a, cmds] = await Promise.all([api("/agents"), api("/commands")]); agentsCache = a;
-    return `${head("Fleet", "Connected devices", "Computers running the Secure Data Wipe agent. This page refreshes every 10 seconds.")}
-    <div class="bar"><span id="connCount" class="mute">${connCount(a)}</span><span class="sp"></span><button class="btn" data-act="addagent">Add agent</button></div>
+    return `${head("Fleet", "Connected devices", "Computers running the Secure Data Wipe agent. The status updates every 5 seconds.")}
+    <div class="bar"><span id="connCount" class="mute">${connCount(a)}</span><span id="liveNote" class="mute"></span><span class="sp"></span><button class="btn" data-act="addagent">Add agent</button></div>
     <div class="card" style="padding:20px"><div class="tw"><table><thead><tr><th>Computer</th><th>Registered device</th><th>Drives</th><th>Status</th><th>Agent</th><th></th></tr></thead><tbody id="connRows">${connRows(a)}</tbody></table></div></div>
     <div class="card sect" style="padding:20px"><h3 style="padding:0 6px">Remote wipe requests</h3><div class="tw"><table><thead><tr><th>Requested</th><th>Computer</th><th>Scope</th><th>By</th><th>Status</th><th></th><th>Certificates</th><th></th></tr></thead><tbody id="cmdRows">${cmdRows(cmds)}</tbody></table></div></div>`;
   },
@@ -112,13 +113,12 @@ const RENDER = {
   },
   async blockchain() {
     const b = await api("/blockchain"), st = b.status;
-    return `${head("Network", "Blockchain", "The nodes holding the certificate registry, and the latest blocks.")}
-    <div class="card"><h3>Network</h3>${netSvg(b.nodes)}<p class="mute" style="font-size:13px;margin:12px 0 0">${esc(b.note)}</p></div>
-    <div class="grid g2 sect">${b.nodes.map(n => `<div class="card" style="padding:26px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><b style="font-size:17px">${esc(n.name)}</b>${n.real ? pill(n.status === "online" ? "Online" : "Offline", n.status === "online" ? "ok" : "bad") : pill("Simulated", "warn")}</div>
-      <div class="kv" style="grid-template-columns:1fr 1fr"><div><span>Role</span><b>${esc(n.role)}</b></div><div><span>Block height</span><b>${esc(n.height ?? "-")}</b></div></div><div style="margin-top:14px"><span class="mute" style="font-size:12px">Latest block hash</span><div class="mono">${esc(short(n.head, 16))}</div></div></div>`).join("")}</div>
+    return `${head("Network", "Blockchain", "Every device, its certificates, and the blocks that hold them. Click a dot to see its details or check it.")}
+    <div id="chainMap" class="cm"><div class="empty">Loading the map...</div></div>
     <div class="card sect"><h3>Registry contract</h3><div class="kv"><div><span>Address</span><b class="mono">${esc(st.contract || "-")}</b></div><div><span>Chain ID</span><b>${esc(st.chainId ?? "-")}</b></div><div><span>Writer account</span><b class="mono">${esc(st.signer || "-")}</b></div></div></div>
     <div class="card sect"><h3>Latest blocks</h3><div class="tw"><table><thead><tr><th>Block</th><th>Time</th><th>Hash</th><th>Transactions</th><th>Certificates</th></tr></thead><tbody>
-      ${b.blocks.map(x => `<tr><td><b>#${x.number}</b></td><td>${fmt(x.timestamp * 1000)}</td><td class="mono">${esc(short(x.hash, 10))}</td><td>${x.txs.length}</td><td>${x.certificates.map(c => `<a class="link" data-act="viewcert" data-id="${esc(c.id)}">${esc(c.device_id)}</a>`).join(", ") || "-"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No blocks (node offline?).</td></tr>`}</tbody></table></div></div>`;
+      ${b.blocks.map(x => `<tr><td><b>#${x.number}</b></td><td>${fmt(x.timestamp * 1000)}</td><td class="mono">${esc(short(x.hash, 10))}</td><td>${x.txs.length}</td><td>${x.certificates.map(c => `<a class="link" data-act="viewcert" data-id="${esc(c.id)}">${esc(c.device_id)}</a>`).join(", ") || "-"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No blocks (node offline?).</td></tr>`}</tbody></table></div></div>
+    <details class="card sect"><summary>Network nodes (demonstration)</summary>${netSvg(b.nodes)}<p class="mute" style="font-size:13px;margin:12px 0 0">${esc(b.note)}</p></details>`;
   },
   async logs() {
     return `${head("Activity", "Logs", "Wipe events and system activity in one place.")}
@@ -138,13 +138,15 @@ const RENDER = {
     ${u.map(x => `<tr><td><b>${esc(x.name)}</b></td><td>${esc(x.username)}</td><td>${esc(x.role)}</td><td>${x.active ? pill("Active", "ok") : pill("Disabled")}</td><td style="text-align:right">${x.id !== me.id ? `<button class="btn sec sm" data-act="toggleuser" data-id="${x.id}" data-a="${x.active ? 0 : 1}">${x.active ? "Disable" : "Enable"}</button> <button class="btn sec sm" data-act="resetpw" data-id="${x.id}">Reset password</button>` : ""}</td></tr>`).join("")}</tbody></table></div></div>`;
   }
 };
-const ago = iso => { if (!iso) return "never"; const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000); return s < 20 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : fmt(iso); };
+// Seconds come from the server, so a wrong clock on this computer cannot change what is shown
+const ago = s => s == null ? "never" : s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+const connPill = c => c ? `${c.online ? pill("Online", "ok") : pill("Offline")}${c.online ? "" : `<div class="mute" style="font-size:12px;margin-top:4px">${c.seen_seconds == null ? "never connected" : "seen " + ago(c.seen_seconds)}</div>`}` : '<span class="mute">No agent</span>';
 const connCount = a => `${a.filter(x => x.online).length} online of ${a.length} enrolled`;
 let agentsCache = [];
 const connRows = a => a.map(x => `<tr><td><b>${esc(x.hostname || x.id)}</b><div class="mute" style="font-size:12px">${esc(x.os || "")} ${x.last_ip ? "- " + esc(x.last_ip) : ""}</div></td>
-  <td>${x.device_id ? `<b>${esc(x.device_id)}</b><div class="mute" style="font-size:12px">${esc(x.device_model || "")}</div>` : '<span class="mute">Not linked</span>'}</td>
+  <td>${x.device_id ? `<b>${esc(x.device_id)}</b><div class="mute" style="font-size:12px">${esc(x.device_model || "")}</div>` : '<span class="mute">Not linked</span>'}<div style="font-size:12px;margin-top:4px"><a class="link" data-act="linkdevice" data-id="${esc(x.id)}">${x.device_id ? "Change" : "Link a device"}</a></div></td>
   <td class="drv">${x.drives.map(d => `${esc(d.path)} ${size(d.free)} free of ${size(d.total)}${d.system ? " (system)" : ""}`).join("<br>") || "-"}</td>
-  <td>${x.online ? pill("Online", "ok") : pill("Offline", "")}<div class="mute" style="font-size:12px;margin-top:4px">${x.online ? "" : "seen " + ago(x.last_seen)}</div></td>
+  <td>${connPill(x)}</td>
   <td class="mute">${esc(x.agent_version || "")}<div style="font-size:12px;margin-top:4px">Code on computer: <a class="link" data-act="toggleconfirm" data-id="${esc(x.id)}" data-v="${x.require_confirm ? 0 : 1}">${x.require_confirm ? "Required" : "Off"}</a></div></td>
   <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-act="remotewipe" data-id="${esc(x.id)}" ${x.online ? "" : "disabled"}>Remote wipe</button> <button class="btn sec sm" data-act="revokeagent" data-id="${esc(x.id)}">Revoke</button></td></tr>`).join("") || `<tr><td colspan="6" class="empty">No agents enrolled yet. Click "Add agent" to get an enrollment code.</td></tr>`;
 const CMD_STATE = { pending: ["Waiting for the computer", "warn"], awaiting_code: ["Waiting for the code", "warn"], accepted: ["Starting", "warn"], running: ["Running", "warn"], completed: ["Completed", "ok"], failed: ["Failed", "bad"], cancelled: ["Cancelled", ""], expired: ["Expired", ""] };
@@ -153,7 +155,21 @@ const cmdRows = l => l.map(c => { const [t, k] = CMD_STATE[c.status] || [c.statu
   <td ${sk ? `title="${esc(c.result.skipped.map(x => x.path + ": " + x.reason).join("\n"))}"` : ""}>${pill(t, k)}<div class="mute" style="font-size:12px;margin-top:4px">${esc(c.message || "")}${sk ? " (" + sk + " skipped)" : ""}</div></td>
   <td>${c.status === "running" ? Math.round(c.progress) + "%" : ""}</td><td>${c.certificate_ids.map((id, i) => `<a class="link" data-act="viewcert" data-id="${esc(id)}">#${i + 1}</a>`).join(" ")}</td>
   <td style="text-align:right">${["pending", "awaiting_code", "accepted"].includes(c.status) ? `<button class="btn sec sm" data-act="cancelcmd" data-id="${esc(c.id)}">Cancel</button>` : ""}</td></tr>`; }).join("") || `<tr><td colspan="8" class="empty">No remote wipe requests yet.</td></tr>`;
-const refreshConnected = guard(async () => { if (view !== "connected" || !$("#connRows")) return; const [a, c] = await Promise.all([api("/agents"), api("/commands")]); agentsCache = a; $("#connRows").innerHTML = connRows(a); $("#cmdRows").innerHTML = cmdRows(c); $("#connCount").textContent = connCount(a); });
+const refreshConnected = async () => { if (!$("#connRows")) return; const [a, c] = await Promise.all([api("/agents"), api("/commands")]); agentsCache = a; $("#connRows").innerHTML = connRows(a); $("#cmdRows").innerHTML = cmdRows(c); $("#connCount").textContent = connCount(a); };
+const refreshDevices = async () => { for (const d of await api("/devices")) { const c = document.querySelector(`[data-conn="${CSS.escape(d.id)}"]`), s = document.querySelector(`[data-st="${CSS.escape(d.id)}"]`); if (c) c.innerHTML = connPill(d.connection); if (s) s.innerHTML = stat(d.status); } };
+const LIVE = { connected: refreshConnected, devices: refreshDevices, blockchain: async () => { if (chainMap) await chainMap.refresh(); } };
+const script = src => new Promise((ok, no) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); no(new Error("Could not load " + src)); }; document.head.append(s); });
+async function openMap() {   // the map library is only loaded when this tab is opened
+  const box = $("#chainMap");
+  try { await script("/vendor/cytoscape.min.js"); await script("/chainmap.js"); if (!box.isConnected) return; const m = window.ChainMap(box, { api, esc, fmt, size, short, ago }); await m.refresh(); if (box.isConnected) chainMap = m; else m.destroy(); }
+  catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+async function refreshLive() {   // never leave an old status on screen without saying so
+  const v = view; if (!LIVE[v] || document.hidden) return;
+  let note = ""; try { await LIVE[v](); } catch (e) { note = "The server can't be reached. This status may be out of date."; }
+  const n = $("#liveNote"); if (n && v === view) n.textContent = note;
+}
+document.addEventListener("visibilitychange", refreshLive);
 function certTable(c, compact) {
   return `<div class="tw"><table><thead><tr><th>Issued</th><th>Device</th>${compact ? "" : "<th>Operator</th><th>Method</th><th>Source</th>"}<th>Blockchain</th><th></th></tr></thead><tbody id="certrows">
   ${c.map(x => `<tr data-text="${esc((x.id + x.device_id + x.operator_id + x.algorithm).toLowerCase())}"><td style="white-space:nowrap">${fmt(x.issued_at)}</td><td><b>${esc(x.device_id)}</b></td>${compact ? "" : `<td>${esc(x.operator_id)}</td><td>${esc(x.algorithm)}</td><td>${esc(x.source)}</td>`}<td>${stat(x.anchor_status)}</td><td style="text-align:right"><a class="link" data-act="viewcert" data-id="${esc(x.id)}">View</a></td></tr>`).join("") || `<tr><td colspan="7" class="empty">No certificates yet.</td></tr>`}</tbody></table></div>`;
@@ -224,6 +240,9 @@ const ACT = {
     <button class="btn">Send request</button></form>`); },
   cancelcmd: guard(async d => { await api("/commands/" + encodeURIComponent(d.id) + "/cancel", { method: "POST" }); toast("Request cancelled"); refreshConnected(); }),
   toggleconfirm: guard(async d => { if (d.v === "0" && !confirm("Turn OFF the confirmation code for this computer?\n\nRemote wipes will then start without anyone approving on the computer.")) return; await api("/agents/" + encodeURIComponent(d.id), { method: "PATCH", body: { requireConfirm: d.v === "1" } }); toast("Setting saved"); refreshConnected(); }),
+  linkdevice: guard(async d => { const a = agentsCache.find(x => x.id === d.id), devs = await api("/devices"); if (!a) return;
+    openModal(`<div class="mh"><h3>Link ${esc(a.hostname)}</h3><button class="btn sec sm" data-act="closem">Close</button></div><form class="stack" data-form="linkdevice"><input type="hidden" name="agentId" value="${esc(a.id)}"><p class="mute" style="margin:0">The Devices page and the blockchain map then show when this device is online.</p>
+    <label>Registered device<select name="deviceId"><option value="">Not linked</option>${devs.map(x => `<option value="${esc(x.id)}" ${x.id === a.device_id ? "selected" : ""}>${esc(x.id)} - ${esc(x.model)}</option>`).join("")}</select></label><button class="btn">Save</button></form>`); }),
   revokeagent: guard(async d => { if (!confirm("Revoke this agent? It will stop being able to connect.")) return; await api("/agents/" + encodeURIComponent(d.id), { method: "DELETE" }); toast("Agent revoked"); show("connected"); }),
   deldev: guard(async d => { if (!confirm("Delete device " + d.id + "?")) return; await api("/devices/" + encodeURIComponent(d.id), { method: "DELETE" }); sel.device = null; show("devices"); }),
   toggleuser: guard(async d => { await api("/users/" + d.id, { method: "PATCH", body: { active: d.a === "1" } }); show("users"); }),
@@ -259,6 +278,7 @@ const FORMS = {
     <p class="mute" style="margin:0 0 6px;font-size:13px">Linux, as root:</p>
     <div class="mono" style="user-select:all;padding:10px;background:var(--soft);border-radius:10px;margin-bottom:14px">curl -fsSL ${esc(location.origin)}/agent/install.sh | sudo SDW_SERVER=${esc(location.origin)} SDW_CODE=${esc(r.code)}${http ? " SDW_ALLOW_HTTP=1" : ""} bash</div>
     <p class="mute" style="margin:0;font-size:13px">This installs a background service with no window. A service has no screen for a code prompt, so after the computer appears here set <b>Code on computer</b> to Off for it, or remote wipes will be declined.</p>`; refreshConnected(); },
+  linkdevice: async f => { const b = Object.fromEntries(new FormData(f)); await api("/agents/" + encodeURIComponent(b.agentId), { method: "PATCH", body: { deviceId: b.deviceId } }); closeModal(); toast("Saved"); refreshLive(); },
   user: async f => { await api("/users", { method: "POST", body: Object.fromEntries(new FormData(f)) }); closeModal(); toast("User created"); show("users"); },
   verifyref: async f => { try { showVerify(f, await api("/verify/" + encodeURIComponent(new FormData(f).get("ref").trim()))); } catch (e) { if (e.data && e.data.status) showVerify(f, e.data); else throw e; } },
   verifyfile: async f => { const c = JSON.parse(await readFile(new FormData(f).get("file"))); showVerify(f, await api("/verify", { method: "POST", body: { certificate: c } })); }

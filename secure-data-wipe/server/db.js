@@ -19,6 +19,7 @@ const addColumn = (table, name, def) => { if (!db.prepare(`PRAGMA table_info(${t
 addColumn("users", "token_version", "INTEGER NOT NULL DEFAULT 0");   // raised to end every session of a user
 addColumn("users", "must_change", "INTEGER NOT NULL DEFAULT 0");     // must set a new password before anything else
 addColumn("agents", "sign_key", "TEXT");                             // checks certificate signatures from this agent
+addColumn("agents", "offline_at", "TEXT");                           // the agent said goodbye (closed or stopped)
 addColumn("certificates", "submitted_by", "TEXT");
 addColumn("certificates", "agent_id", "TEXT");
 const ZERO = "0".repeat(64);
