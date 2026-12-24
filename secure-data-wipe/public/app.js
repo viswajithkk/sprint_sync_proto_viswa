@@ -160,9 +160,9 @@ const refreshConnected = async () => { if (!$("#connRows")) return; const [a, c]
 const refreshDevices = async () => { for (const d of await api("/devices")) { const c = document.querySelector(`[data-conn="${CSS.escape(d.id)}"]`), s = document.querySelector(`[data-st="${CSS.escape(d.id)}"]`); if (c) c.innerHTML = devConn(d); if (s) s.innerHTML = stat(d.status); } };
 const LIVE = { connected: refreshConnected, devices: refreshDevices, blockchain: async () => { if (chainMap) await chainMap.refresh(); } };
 const script = src => new Promise((ok, no) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => { s.remove(); no(new Error("Could not load " + src)); }; document.head.append(s); });
-async function openMap() {   // the map library is only loaded when this tab is opened
+async function openMap() {   // the map and its libraries are only loaded when this tab is opened
   const box = $("#chainMap");
-  try { await script("/vendor/cytoscape.min.js"); await script("/chainmap.js"); if (!box.isConnected) return; const m = window.ChainMap(box, { api, esc, fmt, size, short, ago }); await m.refresh(); if (box.isConnected) chainMap = m; else m.destroy(); }
+  try { await script("/chainmap.js"); if (!box.isConnected) return; const m = await window.ChainMap(box, { api, esc, fmt, short, ago, script }); await m.refresh(); if (box.isConnected) chainMap = m; else m.destroy(); }
   catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 async function refreshLive() {   // never leave an old status on screen without saying so

@@ -39,7 +39,8 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - **Public verification** (no login): by certificate ID, hash or transaction hash, or by uploading a certificate file.
   Results: `VALID`, `TAMPERED`, `NOT_ON_CHAIN`, `INVALID`, `CHAIN_UNAVAILABLE`, `NOT_FOUND`. Shareable link: `/#verify=<certificate-id>`.
 - Hash-chained, append-only **audit log** with a one-click chain integrity check.
-- **Blockchain map**: devices, certificates and blocks as a live map. Click a certificate to check it, drag across the timeline to filter by date,
+- **Blockchain map**: a live 3D view. Each device is a laptop or a desktop (chosen from its model and ID) with its certificates around it, and one chain with the blocks runs through all devices.
+  A 2D map is one click away, and opens by itself where 3D is not available. Click a certificate to check it, drag across the timeline to filter by date,
   search, or try to tamper with a copy and watch the check fail. Contract details and the latest blocks are below it.
 - **Connection status** on Devices, Connected and the map comes from one rule: online means that someone is signed in to the app
   on that computer and it was heard from in the last 30 seconds. Signing out or closing the app shows Offline at once. The background agent has no window,
