@@ -27,14 +27,18 @@ token and settings but keeps `certificates/`, your proof of erasure. Also **Revo
   sign out, close the app or lose the network, and after 8 hours, when you sign in again.
   `agent_state.json` (in the folder above) holds this computer's secret token: keep it private. "Forget enrollment" stops it;
   an Admin can also Revoke it on the website, after which the agent stops and asks for a new code.
-* **Secure Wipe** tab -> choose target -> Scan (dry run) -> type the phrase shown -> START WIPE.
-* **Certificates** tab -> submit pending certificates, verify, open folder. The computer must be enrolled first: each certificate is signed
+* **Erase**: choose a folder or file. The app scans it (dry run) and shows what is inside. Type the phrase shown -> Erase -> confirm.
+  The dots of the circle go out as the files are erased.
+* **Certificates**: upload certificates, verify, open folder. **Activity** shows the log. The computer must be enrolled first: each certificate is signed
   with its secret token, and the server refuses unsigned ones.
+
+The app starts light or dark like Windows. The button at the bottom right changes it and remembers your choice. The circle stands still if
+animation effects are turned off in Windows.
 
 ## Remote wipe (requested by an Admin on the website)
 While someone is signed in, the app can receive a remote wipe request. If this computer's setting is "Code required" (default), a
-window appears showing who asked and exactly what will be destroyed; enter the code the Admin gives you to allow it, or press Cancel to
-refuse. Nothing is erased before you accept. If the Admin turned the code off for this computer, the wipe starts automatically.
+window appears showing who asked and exactly what will be destroyed; enter the code the Admin gives you to allow it, or press Refuse.
+Nothing is erased before you accept. If the Admin turned the code off for this computer, the wipe starts automatically.
 It covers either the folders the Admin named or every non-Windows fixed drive (never the Windows drive), uploads one certificate per
 item, and reports skipped items. Computers that must be reachable without anyone
 signed in need the background agent instead (`secure_data_wipe_headless.py`).

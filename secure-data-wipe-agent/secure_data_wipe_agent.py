@@ -7,7 +7,7 @@ What it does
   * Produces a certificate (JSON) with a SHA-256 fingerprint.
   * Logs in to the Secure Data Wipe server and registers the certificate, which records the
     fingerprint on the blockchain. Works offline too: certificates are kept locally and can
-    be submitted later from the Certificates tab.
+    be submitted later from the Certificates page.
 
 Safety model
   * File/folder mode only. Drive roots, Windows/Program Files/ProgramData, your home folder itself
@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import queue
 import platform
@@ -28,6 +29,7 @@ import secrets
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -37,12 +39,13 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, ttk
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 HEARTBEAT_SECONDS = 10
 FROZEN = bool(getattr(sys, "frozen", False))                              # True in the installed Windows app
 APP_DIR = Path(sys.executable if FROZEN else __file__).resolve().parent   # the program itself
@@ -484,24 +487,306 @@ def prepare_data_dir():
                 pass
 
 
-# ============================================================ GUI
-BG, CARD, LINE, INK, MUTED = "#eef3f7", "#ffffff", "#d9e0e8", "#17202a", "#687385"
-NAVY, ACCENT, DANGER, OK, WARN = "#14213d", "#0b7a75", "#b42318", "#157347", "#b15f12"
+# ============================================================ GUI: look
+THEMES = {
+    "light": dict(bg="#ffffff", field="#ffffff", line="#d3d5da", ink="#15161a", muted="#63666d", hover="#f0f1f3", main="#2447e5", main_hover="#1a37bd",
+                  danger="#d0342c", danger_hover="#ab2720", off="#eceded", off_ink="#9a9ca2", bad="#c02d25", ok="#0b7a75", warn="#8a5a12"),
+    "dark": dict(bg="#111214", field="#17181b", line="#3a3c42", ink="#f5f5f3", muted="#a2a4a9", hover="#222327", main="#4562ee", main_hover="#5b75f5",
+                 danger="#d0423a", danger_hover="#e0574f", off="#222327", off_ink="#6d6f76", bad="#ff8f86", ok="#3fb8ae", warn="#e0ad62"),
+}
+# Line icons on a 24 x 24 grid: lists of points, or (x, y, radius) for a circle
+ICONS = {
+    "folder": [[(3, 6), (3, 19), (21, 19), (21, 8), (12, 8), (10, 5), (3, 5), (3, 6)]],
+    "down": [[(7, 10), (12, 15), (17, 10)]],
+    "sun": [(12, 12, 4)] + [[(12 + a * 7, 12 + b * 7), (12 + a * 9.3, 12 + b * 9.3)] for a, b in
+                            ((1, 0), (-1, 0), (0, 1), (0, -1), (.7, .7), (-.7, .7), (.7, -.7), (-.7, -.7))],
+    "moon": [[(20, 14), (17, 15), (13.5, 14.5), (10.5, 12), (9.2, 8.5), (10, 4), (6.5, 6), (4.3, 9.5), (4.2, 13.5), (6, 17.3), (9.3, 19.7),
+              (13.3, 20), (17, 18.2), (20, 14)]],
+    "refresh": [[(20, 12), (19, 16), (16, 19), (12, 20), (8, 19), (5, 16), (4, 12), (5, 8), (8, 5), (12, 4), (16, 5), (19.5, 8.5)],
+                [(20, 4), (20, 9), (15, 9)]],
+}
+DOTS, RINGS = 72, 3
 
 
+def png(size, pixel):
+    """A small PNG with smooth edges, drawn here so that the app needs no image files. pixel(x, y) -> (color, opacity)."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    w, h = size
+    rows = bytearray()
+    for y in range(h):
+        rows.append(0)
+        for x in range(w):
+            color, alpha = pixel(x + .5, y + .5)
+            rows += bytes((*color, round(255 * alpha)))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+
+
+def rgb(color):
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def unit(v):
+    return max(0.0, min(1.0, v))
+
+
+def rounded_png(w, h, radius, fill, line=None, width=0.0, knob=None):
+    """A rounded box with an optional outline. knob = (x, y, radius, color) adds a circle, for the switches."""
+    fill, line = rgb(fill), rgb(line or fill)
+
+    def pixel(x, y):
+        dx, dy = abs(x - w / 2) - w / 2 + radius, abs(y - h / 2) - h / 2 + radius
+        d = math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
+        alpha, inner = unit(.5 - d), unit(.5 - d - width)
+        color = [a + (b - a) * inner for a, b in zip(line, fill)]
+        if knob:
+            k = unit(knob[2] + .5 - math.hypot(x - knob[0], y - knob[1]))
+            color = [a + (b - a) * k for a, b in zip(color, rgb(knob[3]))]
+        return [round(c) for c in color], alpha
+    return png((w, h), pixel)
+
+
+def icon_png(name, size, color):
+    k, half, color, shapes = size / 24, max(.8, size / 24 * .8), rgb(color), ICONS[name]
+
+    def distance(x, y, a, b):
+        vx, vy = b[0] - a[0], b[1] - a[1]
+        t = unit(((x - a[0]) * vx + (y - a[1]) * vy) / ((vx * vx + vy * vy) or 1))
+        return math.hypot(x - a[0] - t * vx, y - a[1] - t * vy)
+
+    def pixel(x, y):
+        x, y = x / k, y / k
+        d = min(abs(math.hypot(x - s[0], y - s[1]) - s[2]) if isinstance(s, tuple) else min(distance(x, y, a, b) for a, b in zip(s, s[1:])) for s in shapes)
+        return color, unit(half + .5 - d * k)
+    return png((size, size), pixel)
+
+def dot_png(size, x, y, radius, color, back):
+    """Blended with the background here: hundreds of see-through images would be slow to draw."""
+    return png((size, size), lambda px, py: ([round(v) for v in mix(back, color, unit(radius + .5 - math.hypot(px - x, py - y)))], 1))
+
+
+def short(text, n):
+    """Keeps the end, which names the file."""
+    return text if len(text) <= n else "..." + text[3 - n:]
+
+
+def mix(a, b, k):
+    return tuple(p + (q - p) * k for p, q in zip(a, b))
+
+
+def system_theme():
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                return "light" if winreg.QueryValueEx(k, "AppsUseLightTheme")[0] else "dark"
+        except OSError:
+            pass
+    return "light"
+
+def animations_on():
+    """Follows Windows: Settings > Accessibility > Visual effects > Animation effects."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            on = ctypes.c_int(1)
+            ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)
+            return bool(on.value)
+        except Exception:
+            pass
+    return True
+
+
+# ============================================================ GUI: dialogs in the look of the app
+def _dialog(title, message, buttons, entry=False):
+    """Waits for an answer. buttons: (text, value, kind); the first one has the focus. Closing the window or Escape gives None."""
+    app = tk._default_root
+    win = tk.Toplevel(app, bg=app.c["bg"])
+    win.withdraw()
+    win.title(title)
+    win.resizable(False, False)
+    answer, text = [None], tk.StringVar(win)
+
+    def close(value=None):
+        answer[0] = value
+        if os.name == "nt":
+            app.attributes("-disabled", False)           # before the dialog closes, so that the app gets the focus back
+        win.destroy()
+
+    f = app.area(win, padding=app.px(28))
+    f.pack(fill="both", expand=True)
+    app.label(f, title, "Title", wraplength=app.px(400)).pack(anchor="w")
+    app.label(f, message, "Text", wraplength=app.px(400), justify="left").pack(anchor="w", pady=(app.px(10), 0))
+    row = app.area(f)
+    focus = None
+    if entry:
+        focus = app.entry(f, text)
+        focus.pack(fill="x", pady=(app.px(18), 0))
+        focus.bind("<Return>", lambda e: close(text.get()))
+    row.pack(anchor="e", fill="x", pady=(app.px(24), 0))
+    for label, value, kind in reversed(buttons):
+        done = (lambda v=value: close(text.get() if entry and v else v))
+        b = app.button(row, label, done, kind)
+        b.pack(side="right", padx=(app.px(8), 0))
+        b.bind("<Return>", lambda e, done=done: done())
+        if not entry:
+            focus = b                                     # ends at the first one
+    win.bind("<Escape>", lambda e: close())
+    win.protocol("WM_DELETE_WINDOW", close)
+    if app.winfo_viewable():
+        win.transient(app)
+    win.update_idletasks()
+    w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+    win.geometry(f"+{max(0, app.winfo_rootx() + (app.winfo_width() - w) // 2)}+{max(0, app.winfo_rooty() + (app.winfo_height() - h) // 3)}")
+    app.paint_titlebar(win)
+    win.deiconify()
+    win.lift()
+    try:
+        win.grab_set()
+        if os.name == "nt":
+            app.attributes("-disabled", True)
+    except tk.TclError:
+        pass                                              # the window is not visible yet: the dialog still works
+    focus.focus_force()
+    try:
+        app.wait_window(win)
+    finally:
+        try:
+            if os.name == "nt":
+                app.attributes("-disabled", False)
+        except tk.TclError:
+            pass                                          # the app itself was closed
+    return answer[0]
+
+
+class messagebox:
+    """Same calls as tkinter.messagebox."""
+    @staticmethod
+    def showinfo(title, message, **_):
+        _dialog(title, message, [("OK", True, "Main")])
+
+    showwarning = showerror = showinfo
+
+    @staticmethod
+    def askyesno(title, message, yes="Continue", **_):
+        """The focus is on Cancel, so Enter never confirms by accident."""
+        return bool(_dialog(title, message, [("Cancel", False, "Ghost"), (yes, True, "Danger")]))
+
+
+class simpledialog:
+    """Same call as tkinter.simpledialog."""
+    @staticmethod
+    def askstring(title, prompt, **_):
+        return _dialog(title, prompt, [("Refuse", None, "Ghost"), ("Allow", True, "Danger")], entry=True)
+
+
+class Ring:
+    """The living circle behind every page. It breathes while it waits, turns red for the confirmation, and its dots go out as files are erased."""
+    def __init__(self, app, canvas):
+        self.app, self.cv, self.images = app, canvas, {}
+        self.items = [canvas.create_image(-50, -50) for _ in range(DOTS * RINGS)]
+        self.keys = [None] * len(self.items)
+        self.radius, self.alpha, self.color, self.done, self.calm = 0.0, 0.0, None, 0.0, 1.0
+        self.goal = dict(size=1.0, alpha=1.0, color="main", done=0.0, calm=1.0)
+        self.moving, self.clock, self.last = animations_on(), 0.0, time.monotonic()
+
+    def set(self, **goal):
+        self.goal.update(goal)
+        if not self.moving:                              # jumps to the end
+            self.step(1.0)
+
+    def settled(self):
+        """Only the slow breathing is left to draw."""
+        g = self.goal
+        full = min(self.cv.winfo_width() * .46, self.cv.winfo_height() * .41) * g["size"]
+        return (abs(self.radius - full) < 1 and abs(self.alpha - g["alpha"]) < .02 and abs(self.done - g["done"]) < .001
+                and max(abs(a - b) for a, b in zip(self.color, rgb(self.app.c[g["color"]]))) < 3)
+
+    def dot(self, x, y, radius, color, back):
+        """An image of a dot at a third of a pixel, so that slow movement stays smooth."""
+        fx, fy = int(x * 3) % 3, int(y * 3) % 3
+        key = (fx, fy, round(radius * 2), color, back)
+        if key not in self.images:
+            if len(self.images) > 6000:
+                self.images = {k: self.images[k] for k in set(self.keys) if k in self.images}
+            r = key[2] / 2
+            size = int(r * 2) + 3
+            c = size // 2
+            self.images[key] = tk.PhotoImage(master=self.cv, data=dot_png(size, c + fx / 3, c + fy / 3, r, color, back))
+        return key
+
+    def step(self, k=.13):
+        app, cv, g = self.app, self.cv, self.goal
+        w, h = cv.winfo_width(), cv.winfo_height()
+        full = min(w * .46, h * .41)
+        self.radius += (full * g["size"] - self.radius) * k
+        self.alpha += (g["alpha"] - self.alpha) * k
+        self.calm += (g["calm"] - self.calm) * k
+        self.done = g["done"] if abs(g["done"] - self.done) < .001 or g["done"] < self.done else self.done + (g["done"] - self.done) * k
+        self.color = mix(self.color or rgb(app.c["bg"]), rgb(app.c[g["color"]]), k)
+        back = rgb(app.c["bg"])
+        shades = [tuple(round(v / 12) * 12 for v in mix(back, self.color, self.alpha * s)) for s in (1, .68, .42, .2)]
+        now = time.monotonic()
+        self.clock += min(.1, now - self.last) if self.moving else 0       # goes on where it paused
+        self.last, t = now, self.clock
+        u, call, name = app.unit, cv.tk.call, str(cv)
+        for i in range(DOTS):
+            for ring in range(RINGS):
+                share = i / DOTS
+                a = share * math.tau - math.pi / 2 + (0 if g["done"] else (ring - 1) * t * .03)
+                gone = share < self.done
+                edge = max(0.0, 1 - abs(share - self.done) * 16) if 0 < self.done < 1 else 0.0
+                r = self.radius - ring * 11 * u + math.sin(a * 3 + t * 1.4 + ring) * 5 * u * self.calm + edge * 10 * u
+                x, y = w / 2 + math.cos(a) * r, h / 2 + math.sin(a) * r
+                key = self.dot(x, y, (1.1 if gone else 2.6 - ring * .4 + edge * 1.6) * u, shades[3 if gone else ring], back)
+                n = i * RINGS + ring
+                item = self.items[n]
+                if key != self.keys[n]:
+                    call(name, "itemconfigure", item, "-image", self.images[key])
+                    self.keys[n] = key
+                call(name, "coords", item, int(x), int(y))
+
+
+class Pages:
+    """The pages of the window. A hidden page is not available yet."""
+    def __init__(self, app, canvas):
+        self.app, self.cv, self.info, self.current = app, canvas, {}, None
+
+    def add(self, page, text, wide=False):
+        self.info[page] = {"state": "normal", "text": text, "wide": wide, "item": self.cv.create_window(0, 0, window=page, state="hidden")}
+
+    def tab(self, page, option=None, **changes):
+        if option:
+            return self.info[page][option]
+        self.info[page].update(changes)
+        self.app.show_nav()
+
+    def select(self, page):
+        if page is self.current or self.info[page]["state"] == "hidden":
+            return
+        self.current = page
+        for p, info in self.info.items():
+            self.cv.itemconfigure(info["item"], state="normal" if p is page else "hidden")
+        self.app.show_nav()
+        self.app.settle(slide=True)
+
+
+# ============================================================ GUI: app
 class App(tk.Tk):
     def __init__(self):
         super().__init__(className="Secure-data-wipe")
+        self.withdraw()
         try:
-            self.iconphoto(True, tk.PhotoImage(file=str(RES_DIR / "icon.png")))
+            self.logo = tk.PhotoImage(file=str(RES_DIR / "icon.png"))
+            self.iconphoto(True, self.logo)
         except tk.TclError:
             pass
         self.title(f"Secure Data Wipe v{APP_VERSION}")
+        self.unit = max(1.0, self.winfo_fpixels("1i") / 96)               # screen scaling: 1.5 at 150%
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w, h = min(1240, sw - 60), min(800, sh - 100)
+        w, h = min(self.px(980), sw - 60), min(self.px(740), sh - 100)
         self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
-        self.minsize(980, 620)
-        self.configure(bg=BG)
+        self.minsize(min(self.px(780), sw - 60), min(self.px(640), sh - 100))
         self.cfg = load_json(CONFIG_FILE, {})
         self.server = Server()
         self.q = queue.Queue()
@@ -514,12 +799,17 @@ class App(tk.Tk):
         self.hb_stop = threading.Event()        # a new one for every sign-in
         self.cmd_seen = set()
         self.cmd_running = False
+        self.frame_id = None
+        self.offset = 0.0                       # the page glides up from here
         self.style_ui()
         self.build()
+        self.set_theme(self.mode)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.pump()
         self.refresh_certs()
         self.show_account()
+        self.deiconify()
+        self.animate()
 
     # ---------- plumbing
     def post(self, fn, *a):
@@ -540,269 +830,477 @@ class App(tk.Tk):
         self.logbox.see("end")
         self.logbox.configure(state="disabled")
 
-    def style_ui(self):
-        s = ttk.Style(self)
-        s.theme_use("clam")
-        s.configure(".", font=("Segoe UI", 10), background=BG, foreground=INK)
-        s.configure("TFrame", background=BG)
-        s.configure("Card.TFrame", background=CARD)
-        s.configure("Card.TLabel", background=CARD, foreground=INK)
-        s.configure("Muted.TLabel", background=CARD, foreground=MUTED)
-        s.configure("Card.TCheckbutton", background=CARD)
-        s.configure("TNotebook", background=BG, borderwidth=0)
-        s.configure("TNotebook.Tab", padding=(22, 9), font=("Segoe UI", 10, "bold"), background="#dde5ee")
-        s.map("TNotebook.Tab", background=[("selected", CARD)])
-        s.configure("TEntry", padding=6, fieldbackground="white")
-        s.configure("TCombobox", padding=6, fieldbackground="white")
-        s.map("TCombobox", fieldbackground=[("readonly", "white")], background=[("readonly", "white")])
-        s.configure("TButton", padding=(12, 7), background="#e8eef5", bordercolor="#cad4df")
-        s.map("TButton", background=[("active", "#dbe4ee")])
-        for name, col, dark in (("Accent", ACCENT, "#096661"), ("Danger", DANGER, "#8f1a11"), ("Warn", WARN, "#8e4b0d")):
-            s.configure(f"{name}.TButton", background=col, foreground="white", padding=(16, 9), font=("Segoe UI", 10, "bold"), borderwidth=0)
-            s.map(f"{name}.TButton", background=[("disabled", "#c3ccd6"), ("active", dark)], foreground=[("disabled", "#f5f5f5")])
-        s.configure("Treeview", rowheight=26, font=("Segoe UI", 10), fieldbackground="white", background="white")
-        s.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#f4f7fa", padding=6)
-        s.configure("Wipe.Horizontal.TProgressbar", troughcolor="#e6edf4", background=ACCENT, thickness=16, bordercolor="#d7e0ea")
+    # ---------- look
+    def px(self, n):
+        return round(n * self.unit)
 
-    def card(self, parent, title, **grid):
-        outer = tk.Frame(parent, bg=CARD, highlightbackground=LINE, highlightthickness=1)
-        tk.Label(outer, text=title, bg=CARD, fg=INK, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=14, pady=(10, 4))
-        inner = ttk.Frame(outer, style="Card.TFrame")
-        inner.pack(fill="both", expand=True, padx=14, pady=(0, 12))
-        if grid:
-            outer.grid(sticky="nsew", **grid)
-        return outer, inner
+    def style_ui(self):
+        """One ttk theme for each of light and dark. Switching between them recolors every ttk widget."""
+        have = set(tkfont.families(self))
+
+        def first(*names):
+            return next((n for n in names if n in have), None)
+        sans = first("Segoe UI Variable Text", "Segoe UI", "Inter", "Ubuntu", "Noto Sans", "DejaVu Sans") or "TkDefaultFont"
+        semi = first("Segoe UI Variable Text Semibold", "Segoe UI Semibold")
+        show = first("Segoe UI Variable Display Semib", "Segoe UI Semibold")
+        mono = first("Cascadia Mono", "Consolas", "Ubuntu Mono", "DejaVu Sans Mono") or "TkFixedFont"
+        self.f = {"body": (sans, 10), "small": (sans, 9), "mono": (mono, 9), "bold": (semi, 10) if semi else (sans, 10, "bold"),
+                  "title": (show, 21) if show else (sans, 21, "bold"), "huge": (show, 54) if show else (sans, 54, "bold")}
+        self.img, self.icon_users, self.nav = {}, [], {}
+        self.st = ttk.Style(self)
+        self.use_theme(self.cfg.get("theme") if self.cfg.get("theme") in THEMES else system_theme())
+
+    def use_theme(self, mode):
+        self.mode, self.c = mode, THEMES[mode]
+        if mode not in self.img:
+            self.make_theme(mode, self.c)
+        self.st.theme_use("sdw-" + mode)
+
+    def make_theme(self, name, c):
+        s, px, f, keep = self.st, self.px, self.f, []
+        self.img[name] = keep                                              # Tk needs the images kept alive
+
+        def box(radius, fill, line=None, width=1.0, w=None, h=None, knob=None):
+            r = px(radius)
+            keep.append(tk.PhotoImage(master=self, data=rounded_png(w or 2 * r + 24, h or 2 * r + 24, r, fill, line, width * self.unit if line else 0, knob)))
+            return keep[-1]
+
+        def face(style, kind, radius, normal, *states, inside="Button"):
+            s.element_create(style + ".face", "image", normal, *states, border=px(radius) + 1, padding=0, sticky="nswe")
+            part = "Entry.textarea" if inside == "Entry" else inside + ".label"
+            s.layout(f"{style}.{kind}", [(style + ".face", {"sticky": "nswe", "children": [(inside + ".padding", {"sticky": "nswe", "children": [
+                (part, {"sticky": "nswe"})]})]})])
+
+        s.theme_create("sdw-" + name, parent="clam")
+        s.theme_use("sdw-" + name)
+        s.configure(".", font=f["body"], background=c["bg"], foreground=c["ink"], borderwidth=0, focuscolor=c["bg"], troughcolor=c["bg"],
+                    selectbackground=c["main"], selectforeground="#ffffff", insertcolor=c["ink"], insertwidth=px(1))
+        for kind, font, ink in (("Muted", "small", "muted"), ("Text", "body", "muted"), ("Bold", "bold", "ink"), ("Title", "title", "ink"), ("Huge", "huge", "ink"),
+                                ("Ok", "body", "ok"), ("Bad", "body", "bad"), ("Online", "small", "ok")):
+            s.configure(kind + ".TLabel", foreground=c[ink], font=f[font])
+        s.configure("Hint.TLabel", background=c["field"], foreground=c["muted"])
+        for kind, fill, hover in (("Main", c["main"], c["main_hover"]), ("Danger", c["danger"], c["danger_hover"])):
+            face(kind, "TButton", 11, box(11, fill), ("disabled", box(11, c["off"])), ("focus", box(11, hover, c["ink"], 2)), ("active", box(11, hover)))
+            s.configure(kind + ".TButton", foreground="#ffffff", font=f["bold"], anchor="center", padding=(px(20), px(9)))
+            s.map(kind + ".TButton", foreground=[("disabled", c["off_ink"])])
+        for style, kind, inside in (("Ghost", "TButton", "Button"), ("Pick", "TMenubutton", "Menubutton")):
+            face(style, kind, 11, box(11, c["bg"]), ("disabled", box(11, c["bg"])), ("focus", box(11, c["hover"], c["main"], 2)), ("active", box(11, c["hover"])), inside=inside)
+            s.configure(f"{style}.{kind}", foreground=c["muted"], anchor="center", padding=(px(12), px(9)))
+            s.map(f"{style}.{kind}", foreground=[("disabled", c["off_ink"]), ("active", c["ink"])])
+        s.configure("Here.Ghost.TButton", foreground=c["ink"], font=f["bold"])
+        face("Field", "TEntry", 11, box(11, c["field"], c["line"]), ("focus", box(11, c["field"], c["main"], 1.5)), inside="Entry")
+        s.configure("Field.TEntry", fieldbackground=c["field"], padding=(px(12), px(9)))
+        s.map("TEntry", fieldbackground=[], foreground=[("disabled", c["off_ink"])])
+        w, h = px(32), px(18)
+        r = h / 2
+        s.element_create("Switch.box", "image", box(9, c["line"], w=w, h=h, knob=(r, r, r - px(3), "#ffffff")),
+                         ("selected", box(9, c["main"], w=w, h=h, knob=(w - r, r, r - px(3), "#ffffff"))), sticky="")
+        s.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+            ("Switch.box", {"side": "left", "sticky": ""}), ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})])
+        s.configure("TCheckbutton", foreground=c["muted"], font=f["small"], padding=px(2))
+        s.map("TCheckbutton", background=[], foreground=[("focus", c["ink"])])
+        s.element_create("Thumb", "image", box(3, c["line"], w=px(6), h=px(6) + 24), ("active", box(3, c["muted"], w=px(6), h=px(6) + 24)), border=(0, px(3)), sticky="ns")
+        s.layout("Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [("Thumb", {"expand": 1, "sticky": "ns"})]})])
+        s.configure("Vertical.TScrollbar", background=c["bg"], bordercolor=c["bg"], lightcolor=c["bg"], darkcolor=c["bg"])
+        s.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        s.configure("Treeview", rowheight=px(34), background=c["bg"], fieldbackground=c["bg"], foreground=c["ink"])
+        s.configure("Small.Treeview", rowheight=px(24), font=f["small"], foreground=c["muted"])
+        s.map("Treeview", background=[("selected", c["hover"])], foreground=[])
+        s.layout("Treeview.Heading", [("Treeheading.padding", {"sticky": "nswe", "children": [("Treeheading.text", {"sticky": "we"})]})])
+        s.configure("Treeview.Heading", background=c["bg"], foreground=c["muted"], font=f["small"], padding=(px(4), px(6)))
+
+    def set_theme(self, mode):
+        self.use_theme(mode)
+        c = self.c
+        self.configure(bg=c["bg"])
+        self.cv.configure(bg=c["bg"])
+        self.logbox.configure(bg=c["bg"], fg=c["muted"], selectbackground=c["main"], selectforeground="#ffffff")
+        self.menu.configure(bg=c["bg"], fg=c["ink"], activebackground=c["hover"], activeforeground=c["ink"], selectcolor=c["main"])
+        self.ctree.tag_configure("ok", foreground=c["ink"])
+        self.ctree.tag_configure("pending", foreground=c["warn"])
+        for widget, icon in self.icon_users:
+            self.set_icon(widget, icon)
+        self.set_icon(self.theme_btn, "sun" if mode == "dark" else "moon")
+        self.set_status()
+        self.paint_titlebar(self)
+
+    def toggle_theme(self):
+        self.set_theme("light" if self.mode == "dark" else "dark")
+        self.cfg["theme"] = self.mode
+        try:
+            save_json(CONFIG_FILE, self.cfg)
+        except OSError:
+            pass
+
+    def paint_titlebar(self, win):
+        """Windows 11: the title bar gets the color of the window. Older versions ignore it."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            win.update_idletasks()
+            hwnd = ctypes.c_void_p(int(win.wm_frame(), 16))
+            r, g, b = rgb(self.c["bg"])
+            for attribute, value in ((20, int(self.mode == "dark")), (35, r | g << 8 | b << 16)):
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(ctypes.c_int(value)), 4)
+        except Exception:
+            pass
+
+    def set_icon(self, widget, icon):
+        key = (self.mode, icon)
+        if key not in self.img:
+            self.img[key] = tk.PhotoImage(master=self, data=icon_png(icon, self.px(18), self.c["muted"]))
+        widget.configure(image=self.img[key])
+
+    def area(self, parent, **kw):
+        return ttk.Frame(parent, **kw)
+
+    def label(self, parent, text="", kind="Text", **kw):
+        return ttk.Label(parent, text=text, style=kind + ".TLabel", **kw)
+
+    def button(self, parent, text, command, kind="Ghost", icon=None, **kw):
+        b = ttk.Button(parent, text=text, command=command, style=kind + ".TButton", **kw)
+        if icon:
+            b.configure(compound="image")
+            self.icon_users.append((b, icon))
+        return b
+
+    def entry(self, parent, variable, hint="", **kw):
+        """A text field. The hint shows while it is empty."""
+        e = ttk.Entry(parent, textvariable=variable, font=self.f["body"], style="Field.TEntry", **kw)
+        if hint:
+            e.hint = ttk.Label(e, text=hint, style="Hint.TLabel", cursor="xterm")
+            e.hint.bind("<Button-1>", lambda ev: e.focus_set())
+
+            def show(*_):
+                e.hint.place_forget() if variable.get() else e.hint.place(x=self.px(13), rely=.5, anchor="w")
+            variable.trace_add("write", show)
+            show()
+        return e
+
+    def switch(self, parent, text, variable):
+        return ttk.Checkbutton(parent, text="  " + text, variable=variable)
+
+    def scrolled(self, parent, widget):
+        """Puts widget in parent with a scrollbar that hides when everything fits."""
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(0, weight=1)
+        sb = ttk.Scrollbar(parent, orient="vertical", command=widget.yview)
+
+        def moved(a, b):
+            sb.set(a, b)
+            sb.grid_remove() if float(a) <= 0 and float(b) >= 1 else sb.grid()
+        widget.configure(yscrollcommand=moved)
+        widget.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns", padx=(self.px(6), 0))
+
+    # ---------- movement
+    def animate(self):
+        """Quick while something changes, calm while the circle only breathes, and still when nobody can see it."""
+        began, ring = time.monotonic(), self.ring
+        front = self.focus_displayof() is not None
+        wait = 200
+        if self.winfo_viewable() and ring.moving:
+            rest = not self.offset and ring.color and ring.settled()
+            if not rest or (front or self.busy) and ring.goal["size"] < 2:
+                ring.step()
+                wait = 42 if rest else 24
+            if self.offset:
+                self.offset = 0 if self.offset < 1 else self.offset * .66
+                self.settle()
+            self.update_idletasks()                      # draws it now, so that the pause below is real and clicks never wait
+        self.took = (time.monotonic() - began) * 1000
+        self.frame_id = self.after(max(10, int(wait - self.took)), self.animate)
+
+    def settle(self, slide=False):
+        """Places the open page and tells the circle what to show."""
+        page = self.nb.current
+        if not page:
+            return
+        if slide:
+            self.offset = float(self.px(26)) if self.ring.moving else 0.0
+            if self.frame_id:                            # start now, not at the next picture
+                self.after_cancel(self.frame_id)
+                self.frame_id = self.after(10, self.animate)
+        w, h, info = self.cv.winfo_width(), self.cv.winfo_height(), self.nb.info[page]
+        self.cv.coords(info["item"], w // 2, h // 2 + round(self.offset))
+        if info["wide"]:
+            self.cv.itemconfigure(info["item"], width=w - self.px(72), height=h - self.px(124))
+        calm = "main" if self.online else "muted"
+        if info["wide"]:
+            look = dict(size=2.2, alpha=.3, color=calm, done=0.0, calm=1.0)
+        elif page is self.tab_account:
+            look = dict(size=1.0, alpha=1.0 if self.online else .45, color=calm, done=0.0, calm=1.0)
+        else:
+            look = {"pick": dict(size=1.0, alpha=1.0, color=calm, done=0.0, calm=1.0), "ask": dict(size=1.0, alpha=1.0, color="danger", done=0.0, calm=.25),
+                    "run": dict(size=1.0, alpha=1.0, color="main", done=self.progress, calm=.6), "done": dict(size=1.0, alpha=1.0, color="ok", done=0.0, calm=1.0),
+                    "fail": dict(size=1.0, alpha=.5, color="danger", done=0.0, calm=.25)}[self.stage]
+        self.ring.set(**look)
+
+    def show_stage(self, name):
+        """The steps of a wipe: pick, ask, run, then done or fail."""
+        if name == self.stage:
+            return
+        if self.stage:
+            self.stages[self.stage].pack_forget()
+        self.stage = name
+        self.stages[name].pack()
+        self.settle(slide=self.nb.current is self.tab_wipe)
 
     # ---------- layout
     def build(self):
-        head = tk.Frame(self, bg=NAVY)
-        head.pack(fill="x")
-        tk.Label(head, text="SECURE DATA WIPE", bg=NAVY, fg="white", font=("Segoe UI", 18, "bold")).pack(side="left", padx=(20, 8), pady=12)
-        tk.Label(head, text="Verified erasure with a blockchain certificate", bg=NAVY, fg="#b7c6dc",
-                 font=("Segoe UI", 10)).pack(side="left")
-        self.pill = tk.Label(head, text="", font=("Segoe UI", 10, "bold"), padx=14, pady=5, cursor="hand2")
-        self.pill.pack(side="right", padx=20)
+        px = self.px
+        self.cv = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.cv.pack(fill="both", expand=True)
+        self.ring = Ring(self, self.cv)
+        self.stage, self.stages, self.progress = None, {}, 0.0
+        self.nb = Pages(self, self.cv)
+        self.top = self.area(self.cv)
+        self.low = self.area(self.cv)
+        bars = [self.cv.create_window(0, 0, window=self.top, anchor="ne"), self.cv.create_window(0, 0, window=self.low, anchor="se")]
+        self.pill = self.label(self.cv, "", "Muted", compound="left", cursor="hand2")
         self.pill.bind("<Button-1>", lambda e: self.nb.select(self.tab_account))
-
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=14, pady=(12, 12))
-        self.tab_wipe = ttk.Frame(self.nb)
-        self.tab_certs = ttk.Frame(self.nb)
-        self.tab_account = ttk.Frame(self.nb)
-        self.nb.add(self.tab_wipe, text="  Secure Wipe  ")
-        self.nb.add(self.tab_certs, text="  Certificates  ")
-        self.nb.add(self.tab_account, text="  Sign in  ")
+        bars.append(self.cv.create_window(0, 0, window=self.pill, anchor="sw"))
+        self.theme_btn = self.button(self.low, "", self.toggle_theme, compound="image")
+        self.theme_btn.pack()
+        self.tab_wipe, self.tab_certs, self.tab_log, self.tab_account = (self.area(self.cv) for _ in range(4))
+        for page, text, wide in ((self.tab_wipe, "Erase", False), (self.tab_certs, "Certificates", True), (self.tab_log, "Activity", True), (self.tab_account, "Sign in", False)):
+            self.nav[page] = self.button(self.top, text, lambda p=page: self.nb.select(p))
+        for page, text, wide in ((self.tab_wipe, "Erase", False), (self.tab_certs, "Certificates", True), (self.tab_log, "Activity", True), (self.tab_account, "Sign in", False)):
+            self.nb.add(page, text, wide)
         self.build_wipe()
         self.build_certs()
+        self.build_log()
         self.build_account()
 
+        def resized(e):
+            self.cv.coords(bars[0], e.width - px(16), px(12))
+            self.cv.coords(bars[1], e.width - px(16), e.height - px(12))
+            self.cv.coords(bars[2], px(24), e.height - px(20))
+            self.settle()
+        self.cv.bind("<Configure>", resized)
+
+    def show_nav(self):
+        """The pages at the top right, without the ones that are not available yet."""
+        for page, b in self.nav.items():
+            info = self.nb.info.get(page)
+            b.pack_forget()
+            if info and info["state"] != "hidden":
+                b.configure(text=info["text"], style="Here.Ghost.TButton" if page is self.nb.current else "Ghost.TButton")
+                b.pack(side="left")
+
     def build_wipe(self):
-        t = self.tab_wipe
-        t.columnconfigure(0, weight=11, uniform="c")
-        t.columnconfigure(1, weight=9, uniform="c")
-        t.rowconfigure(0, weight=1)
-        left = ttk.Frame(t)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(8, 0))
-        right = ttk.Frame(t)
-        right.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(8, 0))
-        left.columnconfigure(0, weight=1)
-        left.rowconfigure(2, weight=1)
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(1, weight=1)
-
-        # 1 target
-        c, f = self.card(left, "1. Choose what to destroy")
-        c.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        f.columnconfigure(0, weight=1)
+        px = self.px
         self.target = tk.StringVar()
-        ttk.Entry(f, textvariable=self.target).grid(row=0, column=0, sticky="ew", padx=(0, 8))
-        ttk.Button(f, text="Folder...", command=self.pick_folder).grid(row=0, column=1, padx=(0, 6))
-        ttk.Button(f, text="File...", command=self.pick_file).grid(row=0, column=2)
-        self.target.trace_add("write", lambda *a: self.reset_scan())
-
-        # 2 details
-        c, f = self.card(left, "2. Details")
-        c.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-        f.columnconfigure(0, weight=1)
-        f.columnconfigure(1, weight=1)
         self.operator = tk.StringVar(value=self.cfg.get("operator", ""))
         self.device = tk.StringVar()
         self.method = tk.StringVar(value=METHODS["DOD_3PASS"][0])
-        ttk.Label(f, text="Operator ID", style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(f, text="Device ID (this computer)", style="Card.TLabel").grid(row=0, column=1, sticky="w", padx=(10, 0))
-        ttk.Entry(f, textvariable=self.operator).grid(row=1, column=0, sticky="ew", pady=(2, 8))
-        ttk.Entry(f, textvariable=self.device, state="readonly").grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(2, 8))
-        ttk.Label(f, text="Wipe method", style="Card.TLabel").grid(row=2, column=0, sticky="w")
-        ttk.Combobox(f, textvariable=self.method, values=[m[0] for m in METHODS.values()], state="readonly").grid(
-            row=3, column=0, columnspan=2, sticky="ew", pady=(2, 0))
-
-        # 3 preview + confirm
-        c, f = self.card(left, "3. Dry-run preview and confirmation")
-        c.grid(row=2, column=0, sticky="nsew")
-        f.columnconfigure(0, weight=1)
-        f.rowconfigure(1, weight=1)
-        top = ttk.Frame(f, style="Card.TFrame")
-        top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ttk.Button(top, text="Scan target (dry run)", command=self.do_scan).pack(side="left")
-        self.scan_lbl = ttk.Label(top, text="  Nothing scanned yet.", style="Muted.TLabel")
-        self.scan_lbl.pack(side="left")
-        tree_wrap = ttk.Frame(f, style="Card.TFrame")
-        tree_wrap.grid(row=1, column=0, sticky="nsew")
-        tree_wrap.columnconfigure(0, weight=1)
-        tree_wrap.rowconfigure(0, weight=1)
-        self.tree = ttk.Treeview(tree_wrap, columns=("file", "size"), show="headings", height=6)
-        self.tree.heading("file", text="File")
-        self.tree.heading("size", text="Size")
-        self.tree.column("file", width=380, anchor="w")
-        self.tree.column("size", width=90, anchor="e", stretch=False)
-        sb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.grid(row=0, column=0, sticky="nsew")
-        sb.grid(row=0, column=1, sticky="ns")
-        conf = ttk.Frame(f, style="Card.TFrame")
-        conf.grid(row=2, column=0, sticky="ew", pady=(10, 0))
-        conf.columnconfigure(1, weight=1)
-        self.phrase_lbl = ttk.Label(conf, text="Run the scan to get the confirmation phrase.", style="Muted.TLabel")
-        self.phrase_lbl.grid(row=0, column=0, columnspan=3, sticky="w")
-        self.confirm = tk.StringVar()
-        self.confirm.trace_add("write", lambda *a: self.update_start())
-        ttk.Entry(conf, textvariable=self.confirm).grid(row=1, column=0, columnspan=2, sticky="ew", padx=(0, 8), pady=(4, 0))
-        self.go = ttk.Button(conf, text="START WIPE", style="Danger.TButton", command=self.start_wipe, state="disabled")
-        self.go.grid(row=1, column=2, pady=(4, 0))
-
-        # right: progress + log
-        c, f = self.card(right, "Progress")
-        c.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        f.columnconfigure(0, weight=1)
-        self.bar = ttk.Progressbar(f, style="Wipe.Horizontal.TProgressbar", maximum=100)
-        self.bar.grid(row=0, column=0, sticky="ew")
-        self.pct = ttk.Label(f, text="Idle", style="Card.TLabel", font=("Segoe UI", 10, "bold"))
-        self.pct.grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.cancel_btn = ttk.Button(f, text="Cancel", command=lambda: self.cancel.set(), state="disabled")
-        self.cancel_btn.grid(row=0, column=1, rowspan=2, padx=(10, 0))
-        self.result = tk.Label(f, text="", bg=CARD, fg=OK, font=("Segoe UI", 10, "bold"), anchor="w", justify="left", wraplength=470)
-        self.result.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        self.result_btns = ttk.Frame(f, style="Card.TFrame")
-        self.result_btns.grid(row=3, column=0, columnspan=2, sticky="w")
-
-        c, f = self.card(right, "Activity log")
-        c.grid(row=1, column=0, sticky="nsew")
-        f.columnconfigure(0, weight=1)
         self.auto = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Upload the certificate automatically", variable=self.auto,
-                        style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=(0, 6))
-        self.logbox = tk.Text(f, wrap="word", state="disabled", font=("Consolas", 9), bg="#0f1b2d", fg="#d7e2ef",
-                              relief="flat", padx=10, pady=8, height=8)
-        self.logbox.grid(row=1, column=0, sticky="nsew")
-        f.rowconfigure(1, weight=1)
-        ttk.Label(right, text="WARNING: wiping permanently destroys data. Test on a disposable folder first.",
-                  foreground=DANGER, wraplength=480).grid(row=2, column=0, sticky="w", pady=(8, 0))
-        self.log(f"Agent v{APP_VERSION} ready. Certificates are saved in: {CERT_DIR}")
+        self.confirm = tk.StringVar()
+
+        # choose
+        f = self.stages["pick"] = self.area(self.tab_wipe)
+        self.label(f, "What should be erased?", "Title").pack(pady=(0, px(18)))
+        row = self.area(f)
+        row.pack()
+        self.scan_btn = self.button(row, "Choose folder", self.pick_folder, "Main")
+        self.scan_btn.pack(side="left")
+        self.button(row, "File", self.pick_file).pack(side="left", padx=(px(4), 0))
+        e = self.entry(f, self.target, "or type a path and press Enter", width=36)
+        e.pack(pady=(px(14), px(6)))
+        e.bind("<Return>", lambda ev: self.do_scan())
+        self.target.trace_add("write", lambda *a: self.reset_scan())
+        m = ttk.Menubutton(f, textvariable=self.method, style="Pick.TMenubutton", compound="right")
+        self.menu = tk.Menu(m, tearoff=False, relief="flat", font=self.f["body"])
+        for label, _, _ in METHODS.values():
+            self.menu.add_radiobutton(label=label, value=label, variable=self.method)
+        m.configure(menu=self.menu)
+        m.pack()
+        self.icon_users.append((m, "down"))
+        self.switch(f, "Upload the certificate", self.auto).pack(pady=(px(6), 0))
+
+        # preview and confirmation
+        f = self.stages["ask"] = self.area(self.tab_wipe)
+        self.ask_lbl = self.label(f, "", "Title")
+        self.ask_lbl.pack()
+        self.target_lbl = self.label(f, "", "Text", wraplength=px(330), justify="center")
+        self.target_lbl.pack(pady=(px(4), px(8)))
+        wrap = self.area(f)
+        wrap.pack()
+        self.tree = ttk.Treeview(wrap, columns=("file", "size"), show="", height=4, selectmode="none", style="Small.Treeview")
+        self.tree.column("file", width=px(250), anchor="w")
+        self.tree.column("size", width=px(80), anchor="e", stretch=False)
+        self.scrolled(wrap, self.tree)
+        g = self.area(f)
+        g.pack(pady=(px(10), 0))
+        self.label(g, "Operator ID", "Muted").grid(row=0, column=0, sticky="w", pady=(0, px(3)))
+        self.phrase_lbl = self.label(g, "", "Muted")
+        self.phrase_lbl.grid(row=0, column=1, sticky="w", padx=(px(8), 0), pady=(0, px(3)))
+        self.entry(g, self.operator, width=11).grid(row=1, column=0)
+        self.confirm_entry = self.entry(g, self.confirm, width=21)
+        self.confirm_entry.grid(row=1, column=1, padx=(px(8), 0))
+        self.confirm_entry.bind("<Return>", lambda ev: self.go.invoke())
+        row = self.area(f)
+        row.pack(pady=(px(12), 0))
+        self.go = self.button(row, "Erase", self.start_wipe, "Danger", state="disabled")
+        self.go.pack(side="left")
+        self.button(row, "Cancel", self.reset_scan).pack(side="left", padx=(px(4), 0))
+        self.confirm.trace_add("write", lambda *a: self.update_start())
+        self.operator.trace_add("write", lambda *a: self.update_start())
+
+        # progress
+        f = self.stages["run"] = self.area(self.tab_wipe)
+        self.pct = self.label(f, "0%", "Huge")
+        self.pct.pack()
+        self.detail = self.label(f, "", "Text", justify="center", anchor="center", width=44)
+        self.detail.pack(pady=(0, px(12)))
+        self.cancel_btn = self.button(f, "Cancel", self.stop_wipe, state="disabled")
+        self.cancel_btn.pack()
+
+        # result
+        for name, title in (("done", "Erased"), ("fail", "Not finished")):
+            f = self.stages[name] = self.area(self.tab_wipe)
+            self.label(f, title, "Title").pack()
+            text = self.label(f, "", "Text" if name == "done" else "Bad", wraplength=px(330), justify="center")
+            text.pack(pady=(px(8), px(18)))
+            if name == "done":
+                self.result = text
+                self.button(f, "Erase more", self.reset_scan, "Main").pack()
+                self.server_btn = self.button(f, "View on server", lambda: webbrowser.open(self.cert_url))
+                self.server_btn.pack(pady=(px(6), 0))
+                self.button(f, "Open certificate folder", lambda: self.open_path(CERT_DIR)).pack()
+            else:
+                self.problem = text
+                self.button(f, "Back", self.reset_scan, "Main").pack()
+        self.show_stage("pick")
+
+    def stop_wipe(self):
+        self.cancel.set()
+        self.cancel_btn.config(state="disabled")
+        self.detail.config(text="Stopping...")
+
+    def heading(self, page, text):
+        """The title row of a wide page. Returns it for the buttons."""
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
+        bar = self.area(page)
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, self.px(14)))
+        self.label(bar, text, "Title").pack(side="left")
+        body = self.area(page)
+        body.grid(row=1, column=0, sticky="nsew")
+        return bar, body
 
     def build_certs(self):
-        t = self.tab_certs
-        t.columnconfigure(0, weight=1)
-        t.rowconfigure(0, weight=1)
-        c, f = self.card(t, "Local certificates")
-        c.grid(row=0, column=0, sticky="nsew", pady=(8, 0))
-        f.columnconfigure(0, weight=1)
-        f.rowconfigure(1, weight=1)
-        bar = ttk.Frame(f, style="Card.TFrame")
-        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        for text, cmd, style in (("Refresh", self.refresh_certs, "TButton"),
-                                 ("Submit selected", self.submit_selected, "Accent.TButton"),
-                                 ("Submit all pending", self.submit_pending, "Accent.TButton"),
-                                 ("Verify selected", self.verify_selected, "TButton"),
-                                 ("Open folder", lambda: self.open_path(CERT_DIR), "TButton")):
-            ttk.Button(bar, text=text, command=cmd, style=style).pack(side="left", padx=(0, 8))
-        cols = ("date", "target", "files", "size", "method", "status")
+        px = self.px
+        bar, f = self.heading(self.tab_certs, "Certificates")
+        self.button(bar, "Upload all", self.submit_pending, "Main").pack(side="right", padx=(px(6), 0))
+        self.up_btn = self.button(bar, "Upload", self.submit_selected, state="disabled")
+        self.up_btn.pack(side="right")
+        self.check_btn = self.button(bar, "Verify", self.verify_selected, state="disabled")
+        self.check_btn.pack(side="right")
+        self.button(bar, "", self.refresh_certs, icon="refresh").pack(side="right")
+        self.button(bar, "", lambda: self.open_path(CERT_DIR), icon="folder").pack(side="right")
+        cols = ("target", "date", "files", "size", "gap", "method", "status")
         self.ctree = ttk.Treeview(f, columns=cols, show="headings", selectmode="extended")
-        for c_, text, w, anc in (("date", "Completed", 150, "w"), ("target", "Target", 360, "w"), ("files", "Files", 60, "e"),
-                                 ("size", "Size", 90, "e"), ("method", "Method", 230, "w"), ("status", "Server status", 190, "w")):
-            self.ctree.heading(c_, text=text)
-            self.ctree.column(c_, width=w, anchor=anc, stretch=(c_ == "target"))
-        sb = ttk.Scrollbar(f, orient="vertical", command=self.ctree.yview)
-        self.ctree.configure(yscrollcommand=sb.set)
-        self.ctree.grid(row=1, column=0, sticky="nsew")
-        sb.grid(row=1, column=1, sticky="ns")
-        self.ctree.tag_configure("ok", foreground=OK)
-        self.ctree.tag_configure("pending", foreground=WARN)
+        for c_, text, w, anc in (("target", "Target", 170, "w"), ("date", "Completed", 128, "w"), ("files", "Files", 48, "e"), ("size", "Size", 72, "e"),
+                                 ("gap", "", 20, "w"), ("method", "Method", 160, "w"), ("status", "Status", 130, "w")):
+            self.ctree.heading(c_, text=text, anchor=anc)
+            self.ctree.column(c_, width=px(w), minwidth=px(20), anchor=anc, stretch=(c_ == "target"))
+        self.scrolled(f, self.ctree)
+        self.ctree.bind("<<TreeviewSelect>>", lambda e: [b.config(state="normal" if self.ctree.selection() else "disabled") for b in (self.up_btn, self.check_btn)])
+        self.no_certs = self.label(f, "No certificates yet. Each finished wipe adds one here.")
+
+    def build_log(self):
+        _, f = self.heading(self.tab_log, "Activity")
+        self.logbox = tk.Text(f, wrap="word", state="disabled", font=self.f["mono"], relief="flat", borderwidth=0, highlightthickness=0, height=5, width=10,
+                              spacing1=self.px(3), spacing3=self.px(3))
+        self.scrolled(f, self.logbox)
+        self.log(f"Agent v{APP_VERSION} ready. Certificates are saved in: {CERT_DIR}")
 
     def build_account(self):
-        """Not enrolled: only the enrollment card. Enrolled: only the sign-in card."""
-        t = self.tab_account
-        t.columnconfigure(0, weight=1)
+        """Not enrolled: only the enrollment form. Enrolled: only the sign-in form, or the account once signed in."""
+        px, t = self.px, self.tab_account
         self.url = tk.StringVar(value=self.cfg.get("server", DEFAULT_SERVER))
         self.code = tk.StringVar()
         self.user = tk.StringVar(value=self.cfg.get("username", ""))
         self.pw = tk.StringVar()
         self.allow_http = tk.BooleanVar(value=bool(self.cfg.get("allow_http", False)))
 
-        self.enroll_card, f = self.card(t, "Enroll this computer", row=0, column=0, pady=(8, 0))
-        f.columnconfigure(0, weight=1)
-        ttk.Label(f, text="An Admin adds this computer on the website (Devices > Add device) and gets a one-time code. Enter that code here. "
-                          "After that you can sign in.", style="Muted.TLabel", wraplength=700).grid(row=0, column=0, sticky="w", pady=(0, 12))
-        ttk.Label(f, text="Server address (https://...)", style="Card.TLabel").grid(row=1, column=0, sticky="w")
-        ttk.Entry(f, textvariable=self.url).grid(row=2, column=0, sticky="ew", pady=(2, 10))
-        ttk.Label(f, text="Enrollment code", style="Card.TLabel").grid(row=3, column=0, sticky="w")
-        e = ttk.Entry(f, textvariable=self.code, width=24)
-        e.grid(row=4, column=0, sticky="w", pady=(2, 12))
-        e.bind("<Return>", lambda ev: self.do_enroll())
-        self.enroll_btn = ttk.Button(f, text="Enroll this computer", style="Accent.TButton", command=self.do_enroll)
-        self.enroll_btn.grid(row=5, column=0, sticky="w")
-        self.enr_lbl = ttk.Label(f, text="", style="Card.TLabel", wraplength=700)
-        self.enr_lbl.grid(row=6, column=0, sticky="w", pady=(10, 0))
-        ttk.Checkbutton(f, text="Allow unencrypted HTTP (closed test networks only: passwords and tokens can be read on the way)",
-                        variable=self.allow_http, style="Card.TCheckbutton").grid(row=7, column=0, sticky="w", pady=(10, 0))
+        def field(f, text, variable, enter, **kw):
+            self.label(f, text, "Muted").pack(anchor="w", pady=(0, px(3)))
+            e = self.entry(f, variable, width=34, **kw)
+            e.pack(pady=(0, px(10)))
+            e.bind("<Return>", lambda ev: enter())
+            return e
 
-        self.signin_card, f = self.card(t, "Sign in", row=1, column=0, pady=(8, 0))
-        f.columnconfigure(0, weight=1)
-        self.pc_lbl = ttk.Label(f, text="", style="Muted.TLabel", wraplength=700)
-        self.pc_lbl.grid(row=0, column=0, sticky="w", pady=(0, 12))
-        ttk.Label(f, text="Username (Technician or Admin account)", style="Card.TLabel").grid(row=1, column=0, sticky="w")
-        self.user_entry = ttk.Entry(f, textvariable=self.user)
-        self.user_entry.grid(row=2, column=0, sticky="ew", pady=(2, 10))
-        ttk.Label(f, text="Password (never saved)", style="Card.TLabel").grid(row=3, column=0, sticky="w")
-        self.pw_entry = ttk.Entry(f, textvariable=self.pw, show="*")
-        self.pw_entry.grid(row=4, column=0, sticky="ew", pady=(2, 12))
-        self.pw_entry.bind("<Return>", lambda e: self.do_sign_in())
-        row = ttk.Frame(f, style="Card.TFrame")
-        row.grid(row=5, column=0, sticky="w")
-        self.in_btn = ttk.Button(row, text="Sign in", style="Accent.TButton", command=self.do_sign_in)
-        self.in_btn.pack(side="left")
-        self.out_btn = ttk.Button(row, text="Sign out", command=self.do_sign_out)
-        self.out_btn.pack(side="left", padx=8)
-        ttk.Button(row, text="Open website", command=lambda: webbrowser.open(self.agent_state.get("server", ""))).pack(side="left")
-        self.forget_btn = ttk.Button(row, text="Forget enrollment", command=self.forget_enroll)
-        self.forget_btn.pack(side="left", padx=8)
-        self.conn_lbl = ttk.Label(f, text="", style="Card.TLabel", wraplength=700)
-        self.conn_lbl.grid(row=6, column=0, sticky="w", pady=(10, 0))
+        f = self.enroll_card = self.area(t)
+        f.grid(row=0, column=0)
+        self.label(f, "Enroll this computer", "Title").pack(pady=(0, px(6)))
+        self.label(f, "An Admin adds it on the website under Devices and gets a one-time code.", wraplength=px(290), justify="center").pack(pady=(0, px(14)))
+        field(f, "Server address", self.url, self.do_enroll)
+        field(f, "Enrollment code", self.code, self.do_enroll)
+        self.enroll_btn = self.button(f, "Enroll", self.do_enroll, "Main")
+        self.enroll_btn.pack(pady=(px(4), 0))
+        self.enr_lbl = self.label(f, wraplength=px(290), justify="center")
+        self.enr_lbl.pack(pady=px(6))
+        self.switch(f, "Allow unencrypted HTTP", self.allow_http).pack()
+        self.label(f, "Closed test networks only: passwords can be read.", "Muted").pack(pady=(px(2), 0))
+
+        f = self.signin_card = self.area(t)
+        f.grid(row=1, column=0)
+        self.account_title = self.label(f, "", "Title")
+        self.account_title.pack(pady=(0, px(6)))
+        self.pc_lbl = self.label(f, wraplength=px(300), justify="center")
+        self.pc_lbl.pack(pady=(0, px(16)))
+        body = self.area(f)
+        body.pack()
+        self.signin_form = self.area(body)
+        self.signin_form.grid(row=0, column=0)
+        self.user_entry = field(self.signin_form, "Username", self.user, self.do_sign_in)
+        self.pw_entry = field(self.signin_form, "Password (never saved)", self.pw, self.do_sign_in, show="\u2022")
+        self.in_btn = self.button(self.signin_form, "Sign in", self.do_sign_in, "Main")
+        self.in_btn.pack(pady=(px(4), 0))
+        self.out_btn = self.button(body, "Sign out", self.do_sign_out, "Main")
+        self.out_btn.grid(row=1, column=0)
+        self.conn_lbl = self.label(f, wraplength=px(300), justify="center")
+        self.conn_lbl.pack(pady=px(10))
+        row = self.area(f)
+        row.pack()
+        self.button(row, "Open website", lambda: webbrowser.open(self.agent_state.get("server", ""))).pack(side="left")
+        self.forget_btn = self.button(row, "Forget enrollment", self.forget_enroll)
+        self.forget_btn.pack(side="left")
+
+    def say(self, label, text, kind="Text"):
+        label.config(text=text, style=kind + ".TLabel")
 
     # ---------- actions: target / scan
     def pick_folder(self):
         p = filedialog.askdirectory(title="Select folder to securely wipe")
         if p:
             self.target.set(os.path.normpath(p))
+            self.do_scan()
 
     def pick_file(self):
         p = filedialog.askopenfilename(title="Select file to securely wipe")
         if p:
             self.target.set(os.path.normpath(p))
+            self.do_scan()
 
     def reset_scan(self):
         self.scan = None
         for i in self.tree.get_children():
             self.tree.delete(i)
-        self.scan_lbl.config(text="  Nothing scanned yet.")
-        self.phrase_lbl.config(text="Run the scan to get the confirmation phrase.")
+        self.scan_btn.config(text="Choose folder", state="normal")
         self.confirm.set("")
         self.update_start()
+        if not self.busy:
+            self.show_stage("pick")
 
     def do_scan(self):
         target = self.target.get().strip()
         if not target:
             return messagebox.showwarning("Select a target", "Choose a folder or file first.")
-        self.scan_lbl.config(text="  Scanning...")
+        self.scan_btn.config(text="Scanning...", state="disabled")
         threading.Thread(target=self._scan_worker, args=(target,), daemon=True).start()
 
     def _scan_worker(self, target):
@@ -814,7 +1312,6 @@ class App(tk.Tk):
 
     def scan_failed(self, msg):
         self.reset_scan()
-        self.scan_lbl.config(text="  Scan refused.")
         messagebox.showerror("Target not allowed", msg)
 
     def scan_done(self, s):
@@ -833,10 +1330,15 @@ class App(tk.Tk):
             self.tree.insert("", "end", values=(f"... and {extra} more files", ""))
         n = len(s["files"])
         s["phrase"] = f"WIPE {n} {'FILE' if n == 1 else 'FILES'}"
-        self.scan_lbl.config(text=f"  {n} file(s), {human(s['total'])}  -  {s['target']}")
-        self.phrase_lbl.config(text=f"To enable the wipe, type exactly:   {s['phrase']}")
+        self.scan_btn.config(text="Choose folder", state="normal")
+        self.ask_lbl.config(text=f"Erase {n} {'file' if n == 1 else 'files'}?")
+        self.target_lbl.config(text=f"{short(s['target'], 80)}\n{human(s['total'])}")
+        self.phrase_lbl.config(text=f"Type {s['phrase']}")
         self.confirm.set("")
         self.update_start()
+        if not self.busy:
+            self.show_stage("ask")
+            self.confirm_entry.focus_set()
 
     def update_start(self):
         ok = (self.scan and not self.busy and self.confirm.get().strip() == self.scan["phrase"] and self.operator.get().strip())
@@ -850,9 +1352,11 @@ class App(tk.Tk):
         op = self.operator.get().strip()
         if not op:
             return messagebox.showerror("Operator required", "Enter an Operator ID.")
-        if not messagebox.askyesno("FINAL CONFIRMATION",
-                                   f"PERMANENTLY DESTROY {len(s['files'])} file(s) ({human(s['total'])}) in:\n\n{s['target']}\n\n"
-                                   "This cannot be undone. Continue?", icon="warning", default="no"):
+        n = len(s["files"])
+        if not messagebox.askyesno(f"Erase {n} {'file' if n == 1 else 'files'} permanently?",
+                                   f"{human(s['total'])} in:\n{s['target']}\n\nThis cannot be undone.", yes="Erase"):
+            return
+        if self.busy or self.scan is not s:              # something else started, or the target changed, while the question was open
             return
         method_id = next(k for k, v in METHODS.items() if v[0] == self.method.get())
         device = self.device.get()
@@ -861,12 +1365,7 @@ class App(tk.Tk):
         self.busy = True
         self.cancel.clear()
         self.update_start()
-        self.cancel_btn.config(state="normal")
-        self.result.config(text="")
-        for w in self.result_btns.winfo_children():
-            w.destroy()
-        self.bar["value"] = 0
-        self.pct.config(text="Starting...")
+        self.start_progress("Starting...")
         self.log(f"Starting wipe of {s['target']} ({METHODS[method_id][0]})")
         threading.Thread(target=self._wipe_worker, args=(s["target"], op, device, method_id, len(s["files"]), self.auto.get()), daemon=True).start()
 
@@ -882,7 +1381,7 @@ class App(tk.Tk):
                 self.post(self.log, "Uploading certificate to the server...")
                 msg = self.submit_one(path, cert)
             elif auto:
-                msg = "Not signed in: the certificate is saved on this computer. Sign in and submit it from the Certificates tab."
+                msg = "Not signed in: the certificate is saved on this computer. Sign in and submit it from the Certificates page."
             self.post(self.wipe_ok, path, cert, msg)
         except Cancelled:
             self.post(self.wipe_fail, "Cancelled. Files already processed were overwritten (not recoverable); nothing was deleted and no certificate was issued.")
@@ -891,8 +1390,19 @@ class App(tk.Tk):
 
     def on_progress(self, done, work, name):
         pct = min(100.0, done * 100.0 / work) if work else 100.0
-        self.bar["value"] = pct
-        self.pct.config(text=f"{pct:.0f}%   ({human(done)} of {human(work)} to write/verify)" + (f"   -   {name}" if name else ""))
+        self.progress = pct / 100
+        self.pct.config(text=f"{pct:.0f}%")
+        if not self.cancel.is_set():
+            self.detail.config(text=f"{human(done)} of {human(work)}\n{short(name or '', 44)}")
+        self.settle()
+
+    def start_progress(self, text):
+        self.progress = 0.0
+        self.pct.config(text="0%")
+        self.detail.config(text=text)
+        self.cancel_btn.config(state="normal")
+        self.show_stage("run")
+        self.nb.select(self.tab_wipe)
 
     def finish_ui(self):
         self.busy = False
@@ -901,22 +1411,24 @@ class App(tk.Tk):
         self.refresh_certs()
 
     def wipe_ok(self, path, cert, msg):
-        self.bar["value"] = 100
-        self.pct.config(text="Completed")
-        self.result.config(fg=OK, text=f"Wipe verified: {cert['file_count']} file(s), {human(cert['total_bytes'])}.\n{msg or 'Certificate saved locally.'}")
-        ttk.Button(self.result_btns, text="Open certificate folder", command=lambda: self.open_path(CERT_DIR)).pack(side="left", pady=6, padx=(0, 8))
-        if self.server.token:
-            ttk.Button(self.result_btns, text="View on server", command=lambda: webbrowser.open(
-                f"{self.server.url}/#verify={cert['certificate_id']}")).pack(side="left", pady=6)
         self.finish_ui()
-        messagebox.showinfo("Wipe completed", f"Wipe verified.\n\nCertificate:\n{path}\n\n{msg or ''}")
+        self.target.set("")
+        n = cert["file_count"]
+        self.result.config(text=f"{n} {'file' if n == 1 else 'files'}, {human(cert['total_bytes'])}, overwritten and checked.\n{msg or 'Certificate saved on this computer.'}")
+        self.cert_url = f"{self.server.url}/#verify={cert['certificate_id']}"
+        self.server_btn.config(state="normal" if self.server.token else "disabled")
+        self.show_result("done")
 
     def wipe_fail(self, msg):
-        self.pct.config(text="Failed")
-        self.result.config(fg=DANGER, text=msg)
         self.log("FAILED: " + msg)
         self.finish_ui()
-        messagebox.showerror("Wipe failed", msg)
+        self.problem.config(text=msg)
+        self.show_result("fail")
+
+    def show_result(self, stage):
+        self.show_stage(stage)
+        self.nb.select(self.tab_wipe)
+        self.bell()
 
     # ---------- enroll, sign in, submit
     def save_cfg(self):
@@ -931,9 +1443,9 @@ class App(tk.Tk):
         st, signed_in = self.agent_state, bool(self.server.token)
         enrolled = bool(st.get("token"))
         self.online = self.online and signed_in
-        for tab in (self.tab_wipe, self.tab_certs):
+        for tab in (self.tab_wipe, self.tab_certs, self.tab_log):
             self.nb.tab(tab, state="normal" if enrolled else "hidden")
-        self.nb.tab(self.tab_account, text="  Account  " if signed_in else "  Sign in  " if enrolled else "  Enroll  ")
+        self.nb.tab(self.tab_account, text="Account" if signed_in else "Sign in" if enrolled else "Enroll")
         if enrolled:
             self.enroll_card.grid_remove()
             self.signin_card.grid()
@@ -941,7 +1453,10 @@ class App(tk.Tk):
             self.signin_card.grid_remove()
             self.enroll_card.grid()
         self.device.set(st.get("deviceId") or "")
-        self.pc_lbl.config(text=f"This computer: {st.get('deviceId') or st.get('agentId')} on {st.get('server')}")
+        self.pc_lbl.config(text=f"{st.get('deviceId') or st.get('agentId')} on {st.get('server')}")
+        self.account_title.config(text="You are signed in" if signed_in else "Sign in")
+        self.signin_form.grid_remove() if signed_in else self.signin_form.grid()
+        self.out_btn.grid() if signed_in else self.out_btn.grid_remove()
         for w in (self.user_entry, self.pw_entry, self.in_btn, self.forget_btn):
             w.config(state="disabled" if signed_in else "normal")
         self.out_btn.config(state="normal" if signed_in else "disabled")
@@ -953,9 +1468,13 @@ class App(tk.Tk):
     def set_status(self):
         """The one status of this computer. The website shows the same."""
         if self.online:
-            self.pill.config(text=f"Online: {self.server.user['username']}", bg="#157347", fg="white")
+            self.pill.config(text=f"Online: {self.server.user['username']}", style="Online.TLabel")
         else:
-            self.pill.config(text="Offline", bg="#5b6577", fg="white")
+            self.pill.config(text="Offline", style="Muted.TLabel")
+        r = self.px(4)
+        self.light = tk.PhotoImage(master=self, data=rounded_png(r * 4, r * 2, r, self.c["bg"], knob=(r, r, r - .5, self.c["ok" if self.online else "off_ink"])))
+        self.pill.config(image=self.light)
+        self.settle()
 
     def do_sign_in(self):
         user, pw, agent = self.user.get().strip(), self.pw.get(), dict(self.agent_state)
@@ -963,7 +1482,7 @@ class App(tk.Tk):
             return messagebox.showwarning("Sign in", "Enter your username and password.")
         if str(self.in_btn["state"]) == "disabled":
             return
-        self.conn_lbl.config(text="Signing in...", foreground=MUTED)
+        self.say(self.conn_lbl, "Signing in...")
         self.in_btn.config(state="disabled")
         self.forget_btn.config(state="disabled")
 
@@ -992,7 +1511,7 @@ class App(tk.Tk):
             self.agent_state["deviceId"] = r.get("deviceId")
             self.save_state()
         self.operator.set(r["user"]["username"])
-        self.conn_lbl.config(foreground=OK, text=f"Signed in as {r['user']['name']} ({r['user']['role']}). You stay signed in for up to 8 hours, or until you close the app.")
+        self.say(self.conn_lbl, f"Signed in as {r['user']['name']} ({r['user']['role']}). You stay signed in for up to 8 hours, or until you close the app.", "Ok")
         self.log(f"Signed in as {r['user']['username']}")
         self.save_cfg()
         self.show_account()
@@ -1000,7 +1519,7 @@ class App(tk.Tk):
         self.start_heartbeat()
 
     def sign_in_failed(self, msg):
-        self.conn_lbl.config(foreground=DANGER, text=msg)
+        self.say(self.conn_lbl, msg, "Bad")
         self.show_account()
 
     def do_sign_out(self):
@@ -1015,7 +1534,7 @@ class App(tk.Tk):
         stop.set()
         self.server.sign_out()
         self.log(msg)
-        self.conn_lbl.config(foreground=MUTED, text=msg)
+        self.say(self.conn_lbl, msg)
         self.show_account()
 
     def submit_one(self, path: Path, cert: dict | None = None) -> str:
@@ -1026,7 +1545,7 @@ class App(tk.Tk):
         cid = cert.get("certificate_id", path.stem)
         agent = dict(self.agent_state)
         if not agent.get("token"):
-            return "Not uploaded: enroll this computer first, then submit it from the Certificates tab."
+            return "Not uploaded: enroll this computer first, then submit it from the Certificates page."
         try:
             r = self.server.ingest(cert, cert.get("device_id") or agent.get("deviceId"), agent)
             self.sub[cid] = {"status": r.get("anchor_status", "submitted"), "at": utc_now(), "tx": r.get("tx_hash")}
@@ -1045,6 +1564,7 @@ class App(tk.Tk):
     def on_close(self):
         self.hb_stop.set()
         self.after_cancel(self.pump_id)
+        self.after_cancel(self.frame_id)
         self.withdraw()
         if self.server.token:
             self.say_offline()
@@ -1074,7 +1594,7 @@ class App(tk.Tk):
         if str(self.enroll_btn["state"]) == "disabled":
             return
         self.enroll_btn.config(state="disabled")
-        self.enr_lbl.config(text="Enrolling...", foreground=MUTED)
+        self.say(self.enr_lbl, "Enrolling...")
 
         def work():
             try:
@@ -1093,16 +1613,16 @@ class App(tk.Tk):
         self.enr_lbl.config(text="")
         self.enroll_btn.config(state="normal")
         self.log(f"Enrolled as {r.get('deviceId') or r['agentId']}")
-        self.conn_lbl.config(foreground=OK, text="This computer is enrolled. Now sign in.")
+        self.say(self.conn_lbl, "This computer is enrolled. Now sign in.", "Ok")
         self.show_account()
 
     def enroll_failed(self, msg):
         self.enroll_btn.config(state="normal")
-        self.enr_lbl.config(foreground=DANGER, text=msg)
+        self.say(self.enr_lbl, msg, "Bad")
 
     def forget_enroll(self):
         if messagebox.askyesno("Forget enrollment", "Remove the enrollment from this computer? You then need a new code from an Admin to use it again.\n"
-                                                    "(An Admin should also revoke this computer on the website.)"):
+                                                    "(An Admin should also revoke this computer on the website.)", yes="Forget"):
             self.not_enrolled("")
 
     def not_enrolled(self, msg):
@@ -1114,7 +1634,7 @@ class App(tk.Tk):
         except OSError:
             pass
         self.conn_lbl.config(text="")
-        self.enr_lbl.config(foreground=DANGER, text=msg)
+        self.say(self.enr_lbl, msg, "Bad")
         self.show_account()
 
     def agent_revoked(self):
@@ -1169,7 +1689,7 @@ class App(tk.Tk):
             code = simpledialog.askstring(
                 "Remote wipe requested",
                 f"{cmd['requestedBy']} requested a REMOTE WIPE of this computer.\n\nThis will PERMANENTLY DESTROY:\n{what}\n\n"
-                "Enter the code your administrator gave you to allow it.\nPress Cancel to refuse.", parent=self)
+                "Enter the code your administrator gave you to allow it, or refuse.", parent=self)
             if not code:
                 threading.Thread(target=self._cmd_decline, args=(cmd["id"],), daemon=True).start()
                 return
@@ -1256,10 +1776,11 @@ class App(tk.Tk):
     def set_remote_busy(self, on):
         self.busy = on
         self.update_start()
-        self.cancel_btn.config(state="normal" if on else "disabled")
-        self.pct.config(text="Remote wipe running..." if on else "Idle")
-        if not on:
-            self.bar["value"] = 0
+        if on:
+            self.start_progress("Remote wipe running...")
+        else:
+            self.cancel_btn.config(state="disabled")
+            self.show_stage("ask" if self.scan else "pick")
 
     # ---------- certificates tab
     def list_cert_files(self):
@@ -1274,10 +1795,11 @@ class App(tk.Tk):
             if not c:
                 continue
             st = self.sub.get(c.get("certificate_id"), {}).get("status")
-            label = {"anchored": "Submitted - on blockchain", "pending": "Submitted - chain pending", "registered": "Already on server"}.get(st, "Not submitted" if not st else st)
+            label = {"anchored": "On blockchain", "pending": "Blockchain pending", "registered": "On server"}.get(st, "Not uploaded" if not st else st)
             self.ctree.insert("", "end", iid=str(p), tags=("ok" if st else "pending",),
-                              values=(c.get("completed_at", "")[:19].replace("T", " "), c.get("target", ""), c.get("file_count", ""),
-                                      human(c.get("total_bytes", 0)), c.get("algorithm", ""), label))
+                              values=(c.get("target", ""), c.get("completed_at", "")[:16].replace("T", " "), c.get("file_count", ""),
+                                      human(c.get("total_bytes", 0)), "", c.get("algorithm", "").split(" (")[0].replace(" overwrite", ""), label))
+        self.no_certs.place_forget() if self.ctree.get_children() else self.no_certs.place(relx=.5, rely=.45, anchor="center")
 
     def _need_conn(self):
         if not self.server.token:
@@ -1295,7 +1817,7 @@ class App(tk.Tk):
                 msg = self.submit_one(Path(p))
                 self.post(self.log, f"{Path(p).name}: {msg}")
             self.post(self.refresh_certs)
-            self.post(messagebox.showinfo, "Submission finished", "Finished. See the Activity log for details.")
+            self.post(messagebox.showinfo, "Upload finished", "Details are on the Activity page.")
         threading.Thread(target=work, daemon=True).start()
 
     def submit_selected(self):
@@ -1305,7 +1827,7 @@ class App(tk.Tk):
         pend = [str(p) for p in self.list_cert_files()
                 if (load_json(p, {}) or {}).get("certificate_id") not in self.sub]
         if not pend:
-            return messagebox.showinfo("Nothing to do", "All certificates are already submitted.")
+            return messagebox.showinfo("Nothing to do", "All certificates are already uploaded.")
         self._submit_paths(pend)
 
     def verify_selected(self):
