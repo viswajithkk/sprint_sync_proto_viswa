@@ -20,6 +20,11 @@ addColumn("users", "token_version", "INTEGER NOT NULL DEFAULT 0");   // raised t
 addColumn("users", "must_change", "INTEGER NOT NULL DEFAULT 0");     // must set a new password before anything else
 addColumn("agents", "sign_key", "TEXT");                             // checks certificate signatures from this agent
 addColumn("agents", "offline_at", "TEXT");                           // the agent said goodbye (closed or stopped)
+addColumn("agents", "service", "INTEGER NOT NULL DEFAULT 0");         // 1 = background agent without a window, so nobody signs in on it
+addColumn("agents", "session", "TEXT");                               // the current sign-in in the desktop app: a random ID, who, their token_version, and the end
+addColumn("agents", "session_user", "INTEGER");
+addColumn("agents", "session_version", "INTEGER");
+addColumn("agents", "session_until", "TEXT");
 addColumn("certificates", "submitted_by", "TEXT");
 addColumn("certificates", "agent_id", "TEXT");
 const ZERO = "0".repeat(64);

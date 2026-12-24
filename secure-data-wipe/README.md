@@ -30,14 +30,14 @@ The Blockchain tab shows one REAL node (this server) and clearly labelled SIMULA
 (set `ENABLE_WEB_WIPE=true` in `.env` to re-enable the old server-side wipe-zone feature and run `npm test`).
 
 ## Connected devices
-Admin -> **Connected** tab -> **Add agent** creates a one-time code (valid 30 min). In the agent (v2.1+): Server connection tab ->
-Device enrollment -> enter the code -> Enroll. The agent then sends a heartbeat every 10 s (hostname, drives) and shows Online/Offline
-on the website. **Revoke** removes it.
+Admin -> **Devices** -> **Add device** registers the device and shows its one-time code (valid 30 min). Enter the code in the app (v2.6+),
+then sign in. The computer is Online while someone is signed in to the app on it (up to 8 hours) and Offline after signing out or closing
+the app. The background agent has no sign-in and is Online while it runs. **Revoke** ends the enrollment; **New enrollment code** on the
+device starts a new one.
 
 ## Remote wipe (Admin only)
 Connected tab -> **Remote wipe** on an ONLINE computer. Choose *Specific folders* (absolute paths on that computer, one per line) or
-*All data drives* (every fixed drive except the Windows drive), pick a method, type the device serial (or computer name if the agent
-is not linked to a device), tick the acknowledgement, send. Requests expire after 15 minutes; one active request per computer.
+*All data drives* (every fixed drive except the Windows drive), pick a method, type the device serial, tick the acknowledgement, send. Requests expire after 15 minutes; one active request per computer.
 * **Code on computer = Required (default):** you get a one-time 6-digit code. The person at the computer must enter it in the agent's
   prompt; 5 wrong tries cancel the request. They can also refuse. Nothing is erased before the code is accepted.
 * **Code on computer = Off** (per-computer setting, audited): the agent starts the wipe within ~10 seconds of the request.

@@ -42,7 +42,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 HEARTBEAT_SECONDS = 10
 FROZEN = bool(getattr(sys, "frozen", False))                              # True in the installed Windows app
 APP_DIR = Path(sys.executable if FROZEN else __file__).resolve().parent   # the program itself
@@ -396,19 +396,17 @@ class Server:
             except Exception:
                 msg = f"HTTP {e.code}"
             if e.code == 401 and auth and self.token and not bearer:
-                msg = "Session expired. Reconnect on the Server tab."
+                msg = "Your sign-in has ended. Sign in again."
             raise ApiError(e.code, msg)
         except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
             raise ApiError(0, f"Cannot reach the server ({getattr(e, 'reason', e)})")
 
-    def connect(self, url, username, password, allow_http=False):
-        self.url = server_url(url, allow_http)
-        self.token = None
-        d = self._req("POST", "/api/auth/login", {"username": username, "password": password}, auth=False)
-        if d["user"].get("must_change"):
-            raise ApiError(403, "Log in on the website first and choose your own password.")
+    def sign_in(self, agent, username, password):
+        """Needs the computer's own token too, so it only works on an enrolled computer."""
+        self.url, self.token = agent["server"], None
+        d = self._req("POST", "/api/agent/login", {"username": username, "password": password}, bearer=agent["token"])
         self.token, self.user = d["token"], d["user"]
-        return self.user
+        return d
 
     def enroll(self, url, code, hostname, os_name, allow_http=False):
         self.url = server_url(url, allow_http)
@@ -439,14 +437,11 @@ class Server:
     def cmd_result(self, bearer, cid, status, message, skipped):
         return self._req("POST", f"/api/agent/commands/{cid}/result", {"status": status, "message": message, "skipped": skipped}, auth=False, bearer=bearer)
 
-    def disconnect(self):
+    def sign_out(self):
         self.token = self.user = None
 
     def health(self):
         return self._req("GET", "/api/health", timeout=10)
-
-    def devices(self):
-        return self._req("GET", "/api/devices")
 
     def ingest(self, cert, device_id, agent):
         return self._req("POST", "/api/certificates/ingest", {
@@ -514,21 +509,17 @@ class App(tk.Tk):
         self.cancel = threading.Event()
         self.busy = False
         self.sub = load_json(SUBMISSIONS_FILE, {})
-        self.dev_map = {}
         self.agent_state = load_json(STATE_FILE, {})
-        self.hb_stop = threading.Event()
-        self.hb_thread = None
+        self.online = False
+        self.hb_stop = threading.Event()        # a new one for every sign-in
         self.cmd_seen = set()
         self.cmd_running = False
         self.style_ui()
         self.build()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.after(80, self.pump)
+        self.pump()
         self.refresh_certs()
-        self.set_conn()
-        self.update_enroll_label()
-        if self.agent_state.get("token"):
-            self.start_heartbeat()
+        self.show_account()
 
     # ---------- plumbing
     def post(self, fn, *a):
@@ -541,7 +532,7 @@ class App(tk.Tk):
                 fn(*a)
         except queue.Empty:
             pass
-        self.after(80, self.pump)
+        self.pump_id = self.after(80, self.pump)
 
     def log(self, text):
         self.logbox.configure(state="normal")
@@ -591,22 +582,19 @@ class App(tk.Tk):
                  font=("Segoe UI", 10)).pack(side="left")
         self.pill = tk.Label(head, text="", font=("Segoe UI", 10, "bold"), padx=14, pady=5, cursor="hand2")
         self.pill.pack(side="right", padx=20)
-        self.pill.bind("<Button-1>", lambda e: self.nb.select(self.tab_server))
-        self.pc_pill = tk.Label(head, text="", font=("Segoe UI", 10, "bold"), padx=14, pady=5, cursor="hand2")
-        self.pc_pill.pack(side="right")
-        self.pc_pill.bind("<Button-1>", lambda e: self.nb.select(self.tab_server))
+        self.pill.bind("<Button-1>", lambda e: self.nb.select(self.tab_account))
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=14, pady=(12, 12))
         self.tab_wipe = ttk.Frame(self.nb)
         self.tab_certs = ttk.Frame(self.nb)
-        self.tab_server = ttk.Frame(self.nb)
+        self.tab_account = ttk.Frame(self.nb)
         self.nb.add(self.tab_wipe, text="  Secure Wipe  ")
         self.nb.add(self.tab_certs, text="  Certificates  ")
-        self.nb.add(self.tab_server, text="  Server connection  ")
+        self.nb.add(self.tab_account, text="  Sign in  ")
         self.build_wipe()
         self.build_certs()
-        self.build_server()
+        self.build_account()
 
     def build_wipe(self):
         t = self.tab_wipe
@@ -638,13 +626,12 @@ class App(tk.Tk):
         f.columnconfigure(0, weight=1)
         f.columnconfigure(1, weight=1)
         self.operator = tk.StringVar(value=self.cfg.get("operator", ""))
-        self.device = tk.StringVar(value=self.cfg.get("device", ""))
+        self.device = tk.StringVar()
         self.method = tk.StringVar(value=METHODS["DOD_3PASS"][0])
         ttk.Label(f, text="Operator ID", style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(f, text="Device ID (as registered on the server)", style="Card.TLabel").grid(row=0, column=1, sticky="w", padx=(10, 0))
+        ttk.Label(f, text="Device ID (this computer)", style="Card.TLabel").grid(row=0, column=1, sticky="w", padx=(10, 0))
         ttk.Entry(f, textvariable=self.operator).grid(row=1, column=0, sticky="ew", pady=(2, 8))
-        self.device_cb = ttk.Combobox(f, textvariable=self.device, values=[])
-        self.device_cb.grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(2, 8))
+        ttk.Entry(f, textvariable=self.device, state="readonly").grid(row=1, column=1, sticky="ew", padx=(10, 0), pady=(2, 8))
         ttk.Label(f, text="Wipe method", style="Card.TLabel").grid(row=2, column=0, sticky="w")
         ttk.Combobox(f, textvariable=self.method, values=[m[0] for m in METHODS.values()], state="readonly").grid(
             row=3, column=0, columnspan=2, sticky="ew", pady=(2, 0))
@@ -702,7 +689,7 @@ class App(tk.Tk):
         c.grid(row=1, column=0, sticky="nsew")
         f.columnconfigure(0, weight=1)
         self.auto = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Upload certificate to the server automatically (when connected)", variable=self.auto,
+        ttk.Checkbutton(f, text="Upload the certificate automatically", variable=self.auto,
                         style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=(0, 6))
         self.logbox = tk.Text(f, wrap="word", state="disabled", font=("Consolas", 9), bg="#0f1b2d", fg="#d7e2ef",
                               relief="flat", padx=10, pady=8, height=8)
@@ -741,49 +728,55 @@ class App(tk.Tk):
         self.ctree.tag_configure("ok", foreground=OK)
         self.ctree.tag_configure("pending", foreground=WARN)
 
-    def build_server(self):
-        t = self.tab_server
+    def build_account(self):
+        """Not enrolled: only the enrollment card. Enrolled: only the sign-in card."""
+        t = self.tab_account
         t.columnconfigure(0, weight=1)
-        c, f = self.card(t, "Connect to the Secure Data Wipe server")
-        c.grid(row=0, column=0, sticky="new", pady=(8, 0))
-        f.columnconfigure(0, weight=1)
         self.url = tk.StringVar(value=self.cfg.get("server", DEFAULT_SERVER))
+        self.code = tk.StringVar()
         self.user = tk.StringVar(value=self.cfg.get("username", ""))
         self.pw = tk.StringVar()
         self.allow_http = tk.BooleanVar(value=bool(self.cfg.get("allow_http", False)))
-        ttk.Label(f, text="Server address (https://...)", style="Card.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Entry(f, textvariable=self.url).grid(row=1, column=0, sticky="ew", pady=(2, 10))
-        ttk.Label(f, text="Username (Technician or Admin account)", style="Card.TLabel").grid(row=2, column=0, sticky="w")
-        ttk.Entry(f, textvariable=self.user).grid(row=3, column=0, sticky="ew", pady=(2, 10))
-        ttk.Label(f, text="Password (never saved to disk)", style="Card.TLabel").grid(row=4, column=0, sticky="w")
-        pw = ttk.Entry(f, textvariable=self.pw, show="*")
-        pw.grid(row=5, column=0, sticky="ew", pady=(2, 12))
-        pw.bind("<Return>", lambda e: self.do_connect())
-        row = ttk.Frame(f, style="Card.TFrame")
-        row.grid(row=6, column=0, sticky="w")
-        self.conn_btn = ttk.Button(row, text="Connect", style="Accent.TButton", command=self.do_connect)
-        self.conn_btn.pack(side="left")
-        ttk.Button(row, text="Disconnect", command=self.do_disconnect).pack(side="left", padx=8)
-        ttk.Button(row, text="Open web dashboard", command=lambda: webbrowser.open(self.url.get().strip())).pack(side="left")
-        self.conn_lbl = ttk.Label(f, text="", style="Card.TLabel", wraplength=700)
-        self.conn_lbl.grid(row=7, column=0, sticky="w", pady=(10, 0))
-        ttk.Label(f, text="Tip: create a dedicated 'Technician' user for this agent under Users in the web app. "
-                          "Connecting loads your registered devices into the Device ID list.",
-                  style="Muted.TLabel", wraplength=700).grid(row=8, column=0, sticky="w", pady=(10, 0))
-        ttk.Checkbutton(f, text="Allow unencrypted HTTP (closed test networks only: passwords and tokens can be read on the way)",
-                        variable=self.allow_http, style="Card.TCheckbutton").grid(row=9, column=0, sticky="w", pady=(10, 0))
 
-        c2, f2 = self.card(t, "Device enrollment (appears in the website's Connected list)", row=1, column=0, pady=(14, 0))
-        f2.columnconfigure(0, weight=1)
-        self.enr_lbl = ttk.Label(f2, text="", style="Card.TLabel", wraplength=700)
-        self.enr_lbl.grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(f2, text="Enrollment code (an Admin creates it on the website: Connected > Add agent)", style="Card.TLabel").grid(row=1, column=0, sticky="w", pady=(12, 0))
-        self.code = tk.StringVar()
-        ttk.Entry(f2, textvariable=self.code, width=24).grid(row=2, column=0, sticky="w", pady=(2, 10))
-        row2 = ttk.Frame(f2, style="Card.TFrame")
-        row2.grid(row=3, column=0, sticky="w")
-        ttk.Button(row2, text="Enroll this computer", style="Accent.TButton", command=self.do_enroll).pack(side="left")
-        ttk.Button(row2, text="Forget enrollment", command=self.forget_enroll).pack(side="left", padx=8)
+        self.enroll_card, f = self.card(t, "Enroll this computer", row=0, column=0, pady=(8, 0))
+        f.columnconfigure(0, weight=1)
+        ttk.Label(f, text="An Admin adds this computer on the website (Devices > Add device) and gets a one-time code. Enter that code here. "
+                          "After that you can sign in.", style="Muted.TLabel", wraplength=700).grid(row=0, column=0, sticky="w", pady=(0, 12))
+        ttk.Label(f, text="Server address (https://...)", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+        ttk.Entry(f, textvariable=self.url).grid(row=2, column=0, sticky="ew", pady=(2, 10))
+        ttk.Label(f, text="Enrollment code", style="Card.TLabel").grid(row=3, column=0, sticky="w")
+        e = ttk.Entry(f, textvariable=self.code, width=24)
+        e.grid(row=4, column=0, sticky="w", pady=(2, 12))
+        e.bind("<Return>", lambda ev: self.do_enroll())
+        self.enroll_btn = ttk.Button(f, text="Enroll this computer", style="Accent.TButton", command=self.do_enroll)
+        self.enroll_btn.grid(row=5, column=0, sticky="w")
+        self.enr_lbl = ttk.Label(f, text="", style="Card.TLabel", wraplength=700)
+        self.enr_lbl.grid(row=6, column=0, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(f, text="Allow unencrypted HTTP (closed test networks only: passwords and tokens can be read on the way)",
+                        variable=self.allow_http, style="Card.TCheckbutton").grid(row=7, column=0, sticky="w", pady=(10, 0))
+
+        self.signin_card, f = self.card(t, "Sign in", row=1, column=0, pady=(8, 0))
+        f.columnconfigure(0, weight=1)
+        self.pc_lbl = ttk.Label(f, text="", style="Muted.TLabel", wraplength=700)
+        self.pc_lbl.grid(row=0, column=0, sticky="w", pady=(0, 12))
+        ttk.Label(f, text="Username (Technician or Admin account)", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+        self.user_entry = ttk.Entry(f, textvariable=self.user)
+        self.user_entry.grid(row=2, column=0, sticky="ew", pady=(2, 10))
+        ttk.Label(f, text="Password (never saved)", style="Card.TLabel").grid(row=3, column=0, sticky="w")
+        self.pw_entry = ttk.Entry(f, textvariable=self.pw, show="*")
+        self.pw_entry.grid(row=4, column=0, sticky="ew", pady=(2, 12))
+        self.pw_entry.bind("<Return>", lambda e: self.do_sign_in())
+        row = ttk.Frame(f, style="Card.TFrame")
+        row.grid(row=5, column=0, sticky="w")
+        self.in_btn = ttk.Button(row, text="Sign in", style="Accent.TButton", command=self.do_sign_in)
+        self.in_btn.pack(side="left")
+        self.out_btn = ttk.Button(row, text="Sign out", command=self.do_sign_out)
+        self.out_btn.pack(side="left", padx=8)
+        ttk.Button(row, text="Open website", command=lambda: webbrowser.open(self.agent_state.get("server", ""))).pack(side="left")
+        self.forget_btn = ttk.Button(row, text="Forget enrollment", command=self.forget_enroll)
+        self.forget_btn.pack(side="left", padx=8)
+        self.conn_lbl = ttk.Label(f, text="", style="Card.TLabel", wraplength=700)
+        self.conn_lbl.grid(row=6, column=0, sticky="w", pady=(10, 0))
 
     # ---------- actions: target / scan
     def pick_folder(self):
@@ -862,8 +855,8 @@ class App(tk.Tk):
                                    "This cannot be undone. Continue?", icon="warning", default="no"):
             return
         method_id = next(k for k, v in METHODS.items() if v[0] == self.method.get())
-        device = self.device.get().strip().split(" ")[0]
-        self.cfg.update({"operator": op, "device": device})
+        device = self.device.get()
+        self.cfg["operator"] = op
         self.save_cfg()
         self.busy = True
         self.cancel.clear()
@@ -889,7 +882,7 @@ class App(tk.Tk):
                 self.post(self.log, "Uploading certificate to the server...")
                 msg = self.submit_one(path, cert)
             elif auto:
-                msg = "Not connected - certificate saved locally. Submit it later from the Certificates tab."
+                msg = "Not signed in: the certificate is saved on this computer. Sign in and submit it from the Certificates tab."
             self.post(self.wipe_ok, path, cert, msg)
         except Cancelled:
             self.post(self.wipe_fail, "Cancelled. Files already processed were overwritten (not recoverable); nothing was deleted and no certificate was issued.")
@@ -925,7 +918,7 @@ class App(tk.Tk):
         self.finish_ui()
         messagebox.showerror("Wipe failed", msg)
 
-    # ---------- server: connect / submit
+    # ---------- enroll, sign in, submit
     def save_cfg(self):
         self.cfg.update({"server": self.url.get().strip(), "username": self.user.get().strip(), "allow_http": bool(self.allow_http.get())})
         try:
@@ -933,54 +926,97 @@ class App(tk.Tk):
         except OSError:
             pass
 
-    def set_conn(self):
-        if self.server.token:
-            self.pill.config(text=f"Signed in: {self.server.user['username']} ({self.server.user['role']})", bg="#157347", fg="white")
+    def show_account(self):
+        """Shows what fits the state of this computer: not enrolled, signed out or signed in."""
+        st, signed_in = self.agent_state, bool(self.server.token)
+        enrolled = bool(st.get("token"))
+        self.online = self.online and signed_in
+        for tab in (self.tab_wipe, self.tab_certs):
+            self.nb.tab(tab, state="normal" if enrolled else "hidden")
+        self.nb.tab(self.tab_account, text="  Account  " if signed_in else "  Sign in  " if enrolled else "  Enroll  ")
+        if enrolled:
+            self.enroll_card.grid_remove()
+            self.signin_card.grid()
         else:
-            self.pill.config(text="Not signed in", bg="#8a5a00", fg="white")
+            self.signin_card.grid_remove()
+            self.enroll_card.grid()
+        self.device.set(st.get("deviceId") or "")
+        self.pc_lbl.config(text=f"This computer: {st.get('deviceId') or st.get('agentId')} on {st.get('server')}")
+        for w in (self.user_entry, self.pw_entry, self.in_btn, self.forget_btn):
+            w.config(state="disabled" if signed_in else "normal")
+        self.out_btn.config(state="normal" if signed_in else "disabled")
+        self.set_status()
+        if not signed_in:
+            self.nb.select(self.tab_account)
+            (self.pw_entry if self.user.get() else self.user_entry).focus_set()
 
-    def do_connect(self):
-        url, user, pw, allow_http = self.url.get(), self.user.get().strip(), self.pw.get(), bool(self.allow_http.get())
+    def set_status(self):
+        """The one status of this computer. The website shows the same."""
+        if self.online:
+            self.pill.config(text=f"Online: {self.server.user['username']}", bg="#157347", fg="white")
+        else:
+            self.pill.config(text="Offline", bg="#5b6577", fg="white")
+
+    def do_sign_in(self):
+        user, pw, agent = self.user.get().strip(), self.pw.get(), dict(self.agent_state)
         if not user or not pw:
-            return messagebox.showwarning("Login", "Enter username and password.")
-        self.conn_lbl.config(text="Connecting...", foreground=MUTED)
-        self.conn_btn.config(state="disabled")
+            return messagebox.showwarning("Sign in", "Enter your username and password.")
+        if str(self.in_btn["state"]) == "disabled":
+            return
+        self.conn_lbl.config(text="Signing in...", foreground=MUTED)
+        self.in_btn.config(state="disabled")
+        self.forget_btn.config(state="disabled")
 
         def work():
+            srv = Server()
             try:
-                u = self.server.connect(url, user, pw, allow_http)
-                devs = self.server.devices()
-                h = self.server.health()
-                self.post(self.connected, u, devs, h)
+                r = srv.sign_in(agent, user, pw)
+            except ApiError as e:
+                self.post(self.agent_revoked) if e.status == 401 else self.post(self.sign_in_failed, str(e))
+                return
             except Exception as e:
-                self.post(self.connect_failed, str(e))
+                self.post(self.sign_in_failed, str(e))
+                return
+            self.post(self.signed_in, srv, r)
+            try:
+                chain = srv.health().get("blockchain", {})
+                self.post(self.log, "Blockchain: " + (f"online, block {chain.get('block')}" if chain.get("reachable") else "offline"))
+            except Exception:
+                pass
         threading.Thread(target=work, daemon=True).start()
 
-    def connected(self, u, devs, health):
+    def signed_in(self, srv, r):
+        self.server, self.online = srv, True
         self.pw.set("")
-        self.conn_btn.config(state="normal")
-        self.dev_map = {d["id"]: d for d in devs}
-        self.device_cb.config(values=[f"{d['id']} - {d['model']}" for d in devs])
-        if not self.operator.get():
-            self.operator.set(u["username"])
-        chain = health.get("blockchain", {})
-        self.conn_lbl.config(foreground=OK, text=f"Connected as {u['name']} ({u['role']}). {len(devs)} device(s) loaded. "
-                                                f"Blockchain: {'online, block ' + str(chain.get('block')) if chain.get('reachable') else 'OFFLINE'}.")
-        self.log(f"Connected to {self.server.url} as {u['username']}")
+        if r.get("deviceId") != self.agent_state.get("deviceId"):
+            self.agent_state["deviceId"] = r.get("deviceId")
+            self.save_state()
+        self.operator.set(r["user"]["username"])
+        self.conn_lbl.config(foreground=OK, text=f"Signed in as {r['user']['name']} ({r['user']['role']}). You stay signed in for up to 8 hours, or until you close the app.")
+        self.log(f"Signed in as {r['user']['username']}")
         self.save_cfg()
-        self.set_conn()
-        if u["role"] == "Auditor":
-            messagebox.showwarning("Read-only role", "Auditor accounts cannot submit certificates. Use a Technician or Admin account.")
+        self.show_account()
+        self.nb.select(self.tab_wipe)
+        self.start_heartbeat()
 
-    def connect_failed(self, msg):
-        self.conn_btn.config(state="normal")
+    def sign_in_failed(self, msg):
         self.conn_lbl.config(foreground=DANGER, text=msg)
-        self.set_conn()
+        self.show_account()
 
-    def do_disconnect(self):
-        self.server.disconnect()
-        self.conn_lbl.config(text="Disconnected.", foreground=MUTED)
-        self.set_conn()
+    def do_sign_out(self):
+        if self.busy:
+            return messagebox.showinfo("Wipe running", "Wait until the wipe has finished, or cancel it, before you sign out.")
+        self.say_offline()
+        self.session_ended("Signed out.", self.hb_stop)
+
+    def session_ended(self, msg, stop):
+        if stop is not self.hb_stop:                     # an older sign-in
+            return
+        stop.set()
+        self.server.sign_out()
+        self.log(msg)
+        self.conn_lbl.config(foreground=MUTED, text=msg)
+        self.show_account()
 
     def submit_one(self, path: Path, cert: dict | None = None) -> str:
         """Runs in a worker thread. Returns a human-readable result and records it."""
@@ -990,11 +1026,9 @@ class App(tk.Tk):
         cid = cert.get("certificate_id", path.stem)
         agent = dict(self.agent_state)
         if not agent.get("token"):
-            return "Not uploaded: enroll this computer first (Server connection tab), then submit it from the Certificates tab."
-        if agent.get("server") != self.server.url:
-            return f"Not uploaded: this computer is enrolled on {agent.get('server')}, not on {self.server.url}."
+            return "Not uploaded: enroll this computer first, then submit it from the Certificates tab."
         try:
-            r = self.server.ingest(cert, cert.get("device_id") or (self.device.get().strip().split(" ")[0] or None), agent)
+            r = self.server.ingest(cert, cert.get("device_id") or agent.get("deviceId"), agent)
             self.sub[cid] = {"status": r.get("anchor_status", "submitted"), "at": utc_now(), "tx": r.get("tx_hash")}
             save_json(SUBMISSIONS_FILE, self.sub)
             return f"Registered on server - blockchain status: {r.get('anchor_status')}."
@@ -1007,17 +1041,13 @@ class App(tk.Tk):
         except Exception as e:
             return f"Upload failed: {e}"
 
-    # ---------- enrollment + heartbeat
-    def set_pc(self, online=None):
-        """The same status the website shows for this computer."""
-        text, bg = ("This PC: not enrolled", "#5b6577") if not self.agent_state.get("token") else \
-            ("This PC: connecting...", "#5b6577") if online is None else ("This PC: Online", "#157347") if online else ("This PC: Offline", "#b42318")
-        self.pc_pill.config(text=text, bg=bg, fg="white")
-
+    # ---------- enrollment and online status
     def on_close(self):
         self.hb_stop.set()
+        self.after_cancel(self.pump_id)
         self.withdraw()
-        self.say_offline()
+        if self.server.token:
+            self.say_offline()
         self.destroy()
 
     def say_offline(self):
@@ -1027,22 +1057,23 @@ class App(tk.Tk):
             srv.url = st["server"]
             srv.offline(st["token"])
 
-    def update_enroll_label(self, extra=""):
-        st = self.agent_state
-        self.set_pc()
-        if st.get("token"):
-            self.enr_lbl.config(foreground=OK, text=f"Enrolled as {st.get('agentId')} on {st.get('server')}. {extra or 'Sending a heartbeat every 10 seconds.'}")
-        else:
-            self.enr_lbl.config(foreground=MUTED, text="This computer is not enrolled. It will not appear in the website's Connected list.")
+    def save_state(self):
+        try:
+            save_json(STATE_FILE, self.agent_state)
+        except OSError as e:
+            self.log(f"Could not save the enrollment: {e}")
 
     def do_enroll(self):
         code, url = self.code.get().strip(), self.url.get().strip()
         if not code or not url:
-            return messagebox.showwarning("Enrollment", "Enter the server address (above) and the enrollment code.")
+            return messagebox.showwarning("Enrollment", "Enter the server address and the enrollment code.")
         try:
             url, allow_http = server_url(url, bool(self.allow_http.get())), bool(self.allow_http.get())
         except ApiError as e:
             return self.enroll_failed(str(e))
+        if str(self.enroll_btn["state"]) == "disabled":
+            return
+        self.enroll_btn.config(state="disabled")
         self.enr_lbl.config(text="Enrolling...", foreground=MUTED)
 
         def work():
@@ -1055,82 +1086,79 @@ class App(tk.Tk):
 
     def enrolled(self, r, url):
         self.agent_state = {"agentId": r["agentId"], "deviceId": r.get("deviceId"), "token": r["token"], "server": url}
+        self.url.set(url)
+        self.save_state()
         self.save_cfg()
-        try:
-            save_json(STATE_FILE, self.agent_state)
-        except OSError:
-            pass
         self.code.set("")
-        self.log(f"Enrolled as {r['agentId']}")
-        self.update_enroll_label()
-        self.start_heartbeat()
+        self.enr_lbl.config(text="")
+        self.enroll_btn.config(state="normal")
+        self.log(f"Enrolled as {r.get('deviceId') or r['agentId']}")
+        self.conn_lbl.config(foreground=OK, text="This computer is enrolled. Now sign in.")
+        self.show_account()
 
     def enroll_failed(self, msg):
+        self.enroll_btn.config(state="normal")
         self.enr_lbl.config(foreground=DANGER, text=msg)
 
     def forget_enroll(self):
-        if not self.agent_state.get("token"):
-            return
-        if not messagebox.askyesno("Forget enrollment", "Stop sending heartbeats from this computer?\n(An Admin should also revoke it on the website.)"):
-            return
+        if messagebox.askyesno("Forget enrollment", "Remove the enrollment from this computer? You then need a new code from an Admin to use it again.\n"
+                                                    "(An Admin should also revoke this computer on the website.)"):
+            self.not_enrolled("")
+
+    def not_enrolled(self, msg):
         self.hb_stop.set()
-        self.say_offline()
+        self.server.sign_out()
         self.agent_state = {}
         try:
             STATE_FILE.unlink()
         except OSError:
             pass
-        self.update_enroll_label()
-
-    def start_heartbeat(self):
-        if self.hb_thread and self.hb_thread.is_alive():
-            return
-        self.hb_stop.clear()
-        self.hb_thread = threading.Thread(target=self._hb_loop, daemon=True)
-        self.hb_thread.start()
-
-    def _hb_loop(self):
-        srv, last = Server(), None
-        while not self.hb_stop.is_set():
-            st = self.agent_state
-            if st.get("token"):
-                srv.url = st["server"]
-                try:
-                    r = srv.heartbeat(st["token"], list_drives(), socket.gethostname())
-                    ok, msg = True, "Heartbeat OK."
-                    cmd = r.get("command")
-                    if cmd and cmd["id"] not in self.cmd_seen and not self.cmd_running and not self.busy:
-                        self.post(self.on_command, cmd)
-                except ApiError as e:
-                    ok, msg = False, str(e)
-                    if e.status == 401:
-                        self.post(self.agent_revoked)
-                        return
-                except Exception as e:
-                    ok, msg = False, str(e)
-                if ok != last:
-                    last = ok
-                    self.post(self.hb_status, ok, msg)
-            self.hb_stop.wait(HEARTBEAT_SECONDS)
-
-    def hb_status(self, ok, msg):
-        self.log("Heartbeat: " + msg)
-        self.update_enroll_label("Sending a heartbeat every 10 seconds." if ok else f"Server not reachable: {msg}")
-        self.set_pc(ok)
+        self.conn_lbl.config(text="")
+        self.enr_lbl.config(foreground=DANGER, text=msg)
+        self.show_account()
 
     def agent_revoked(self):
-        self.log("This computer's enrollment was revoked on the server.")
-        self.agent_state = {}
-        try:
-            STATE_FILE.unlink()
-        except OSError:
-            pass
-        self.update_enroll_label()
-        messagebox.showwarning("Enrollment revoked", "An Admin revoked this computer on the website. Ask for a new code to enroll again.")
+        if self.agent_state.get("token"):
+            self.log("This computer's enrollment was revoked on the server.")
+            self.not_enrolled("An Admin revoked this computer on the website. Ask for a new code to enroll it again.")
+
+    def start_heartbeat(self):
+        self.hb_stop = threading.Event()
+        threading.Thread(target=self._hb_loop, args=(self.hb_stop, dict(self.agent_state)), daemon=True).start()
+
+    def _hb_loop(self, stop, agent):
+        """Runs while somebody is signed in. The server ends the sign-in after 8 hours, or when the account changes."""
+        srv, last = Server(), None
+        srv.url = agent["server"]
+        while not stop.is_set():
+            try:
+                cmd = srv.heartbeat(agent["token"], list_drives(), socket.gethostname()).get("command")
+                ok, msg = True, "Online."
+                if cmd and cmd["id"] not in self.cmd_seen and not self.cmd_running and not self.busy:
+                    self.post(self.on_command, cmd)
+            except ApiError as e:
+                if e.status == 401:
+                    return self.post(self.agent_revoked)
+                if e.status == 403:
+                    return self.post(self.session_ended, "Your sign-in has ended. Sign in again.", stop)
+                ok, msg = False, str(e)
+            except Exception as e:
+                ok, msg = False, str(e)
+            if ok != last:
+                last = ok
+                self.post(self.hb_status, stop, ok, msg)
+            stop.wait(HEARTBEAT_SECONDS)
+
+    def hb_status(self, stop, ok, msg):
+        if stop is not self.hb_stop or stop.is_set():    # signed out in the meantime
+            return
+        self.log(msg if ok else f"Offline: {msg}. Trying again every {HEARTBEAT_SECONDS} seconds.")
+        self.online = ok
+        self.set_status()
 
     # ---------- remote wipe requests from the website
     def on_command(self, cmd):                       # runs in the GUI thread
-        if cmd["id"] in self.cmd_seen or self.cmd_running or self.busy:
+        if cmd["id"] in self.cmd_seen or self.cmd_running or self.busy or not self.server.token:
             return
         self.cmd_seen.add(cmd["id"])
         what = ("ALL data on every non-system fixed drive (the Windows drive is never touched)" if cmd["scope"] == "data_drives"
@@ -1253,8 +1281,8 @@ class App(tk.Tk):
 
     def _need_conn(self):
         if not self.server.token:
-            messagebox.showinfo("Not connected", "Connect to the server first (Server connection tab).")
-            self.nb.select(self.tab_server)
+            messagebox.showinfo("Offline", "Sign in first.")
+            self.nb.select(self.tab_account)
             return False
         return True
 
@@ -1285,12 +1313,11 @@ class App(tk.Tk):
         if not sel:
             return messagebox.showinfo("Select a certificate", "Select a certificate in the list first.")
         cid = (load_json(Path(sel[0]), {}) or {}).get("certificate_id")
-        if not self.server.url:
-            self.server.url = self.url.get().strip()
+        srv = self._srv()
 
         def work():
             try:
-                r = self.server.verify(cid)
+                r = srv.verify(cid)
                 self.post(messagebox.showinfo, "Verification result", f"Status: {r['status']}\nHash matches: {r.get('hashMatches')}\nOn blockchain: {r.get('onChain')}")
             except Exception as e:
                 self.post(messagebox.showerror, "Verification failed", str(e))

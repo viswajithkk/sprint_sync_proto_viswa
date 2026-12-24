@@ -40,7 +40,9 @@ function flagPublishedPasswords() {
   }
   setMeta("published_pw_checked", now());
 }
-const sign = u => jwt.sign({ sub: u.id, role: u.role, v: u.token_version }, secret, { expiresIn: "8h", algorithm: "HS256" });
+const SESSION_HOURS = 8;
+// app = { agt, sid }: a sign-in in the desktop app. It only works while that computer is enrolled and that sign-in is its current one.
+const sign = (u, app = {}) => jwt.sign({ sub: u.id, role: u.role, v: u.token_version, ...app }, secret, { expiresIn: SESSION_HOURS + "h", algorithm: "HS256" });
 const pub = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, active: !!u.active, must_change: !!u.must_change, created_at: u.created_at });
 function userFromRequest(req) {
   const h = req.headers.authorization || "";
@@ -48,7 +50,9 @@ function userFromRequest(req) {
   try {
     const p = jwt.verify(h.slice(7), secret, { algorithms: ["HS256"] });
     const u = db.prepare("SELECT * FROM users WHERE id=? AND active=1").get(p.sub);
-    return u && p.v === u.token_version ? u : null;
+    if (!u || p.v !== u.token_version) return null;
+    if (p.agt && !db.prepare("SELECT 1 FROM agents WHERE id=? AND session=? AND revoked=0").get(p.agt, p.sid)) return null;
+    return { ...u, app_agent: p.agt || null };
   } catch { return null; }
 }
 // Signed in, even if the password still has to be changed. Only for the account's own routes.
@@ -66,4 +70,4 @@ function authenticate(req, res, next) {
 }
 const requireRole = (...roles) => (req, res, next) =>
   roles.includes(req.user.role) ? next() : next(httpError(403, "Your role is not permitted to do this"));
-module.exports = { ROLES, DUMMY_HASH, hashPw, checkNewPassword, seedUsers, sign, pub, userFromRequest, authenticate, authenticateAny, requireRole, compare: bcrypt.compare };
+module.exports = { ROLES, SESSION_HOURS, DUMMY_HASH, hashPw, checkNewPassword, seedUsers, sign, pub, userFromRequest, authenticate, authenticateAny, requireRole, compare: bcrypt.compare };

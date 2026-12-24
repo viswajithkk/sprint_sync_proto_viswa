@@ -66,9 +66,7 @@ test("a password change or reset ends the other sessions", async t => {
   assert.equal((await s.api("/api/devices", { token: r.data.token })).status, 401);
 });
 test("certificates need an enrolled agent's signature and record the signed-in user", async t => {
-  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), tech = await s.login("tech", PW.TECH_PASSWORD), c = makeCert([1024]);
-  const code = (await s.api("/api/agents/enroll-code", { token: admin, body: {} })).data.code;
-  const agent = (await s.api("/api/agent/enroll", { body: { code, hostname: "PC" } })).data;
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), c = makeCert([1024]), agent = await enroll(s, admin), tech = (await signIn(s, agent)).data.token;
   const sign = (tok, h) => crypto.createHmac("sha256", crypto.createHmac("sha256", tok).update("secure-data-wipe-certificate-v1").digest("hex")).update(h).digest("hex");
   const send = extra => s.api("/api/certificates/ingest", { token: tech, body: { certificate: c, ...extra } });
   assert.equal((await send({})).status, 403);
@@ -77,7 +75,7 @@ test("certificates need an enrolled agent's signature and record the signed-in u
   assert.equal(ok.status, 201); assert.equal(ok.data.operator_id, "tech"); assert.equal(ok.data.submitted_by, "tech");
   await s.api("/api/agents/" + agent.agentId, { method: "DELETE", token: admin });
   const c2 = makeCert([10]);
-  assert.equal((await s.api("/api/certificates/ingest", { token: tech, body: { certificate: c2, agentId: agent.agentId, signature: sign(agent.token, c2.certificate_hash) } })).status, 403);
+  assert.equal((await s.api("/api/certificates/ingest", { token: tech, body: { certificate: c2, agentId: agent.agentId, signature: sign(agent.token, c2.certificate_hash) } })).status, 401);
 });
 test("public verification does not accept device IDs, and its limit covers all references", async t => {
   const s = await startServer(t, PW), codes = [];
@@ -110,41 +108,96 @@ test("the public health page shows only that the server is up", async t => {
   assert.deepEqual((await s.api("/api/health")).data, { ok: true });
   assert.ok((await s.api("/api/health", { token: await s.login("auditor", PW.AUDITOR_PASSWORD) })).data.blockchain);
 });
-async function enroll(s, admin, body = {}) {
-  const code = (await s.api("/api/agents/enroll-code", { token: admin, body })).data.code;
-  return (await s.api("/api/agent/enroll", { body: { code, hostname: "PC" } })).data;
+let deviceNo = 0;
+async function enroll(s, admin, id = "DEV-" + ++deviceNo) {
+  const d = (await s.api("/api/devices", { token: admin, body: { id, serial: "S-" + id, model: "M" } })).data;
+  return (await s.api("/api/agent/enroll", { body: { code: d.enrollment.code, hostname: "PC", agentVersion: "2.6.0" } })).data;
 }
-const beat = (s, a) => s.api("/api/agent/heartbeat", { token: a.token, body: { drives: [], hostname: "PC" } });
-test("every page shows the same connection status, and it follows the agent", async t => {
-  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD);
-  await s.api("/api/devices", { token: admin, body: { id: "LAP-001", serial: "S1", model: "M" } });
-  const a = await enroll(s, admin, { deviceId: "LAP-001" });
-  const online = async () => { const g = async u => (await s.api(u, { token: admin })).data, seen = [(await g("/api/agents"))[0], (await g("/api/devices"))[0].connection, (await g("/api/blockchain/map")).devices[0].connection].map(x => x.online); assert.equal(new Set(seen).size, 1, "pages disagree"); return seen[0]; };
-  assert.equal(await online(), false);                                   // enrolled, but not heard from yet
-  await beat(s, a); assert.equal(await online(), true);
-  await s.api("/api/agent/offline", { token: a.token, body: {} }); assert.equal(await online(), false);   // app closed: at once
-  await beat(s, a); assert.equal(await online(), true);                  // opened again
-  const D = require("better-sqlite3"), db = new D(path.join(s.dir, "securedatawipe.db"));
+const beat = (s, a, agentVersion) => s.api("/api/agent/heartbeat", { token: a.token, body: { drives: [], hostname: "PC", agentVersion } });
+const signIn = (s, a, username = "tech", password = PW.TECH_PASSWORD) => s.api("/api/agent/login", { token: a.token, body: { username, password } });
+const sqlite = s => new (require("better-sqlite3"))(path.join(s.dir, "securedatawipe.db"));
+// The three pages must always agree
+async function isOnline(s, token) {
+  const g = async u => (await s.api(u, { token })).data, seen = [(await g("/api/agents"))[0], (await g("/api/devices"))[0].connection, (await g("/api/blockchain/map")).devices[0].connection].map(x => x.online);
+  assert.equal(new Set(seen).size, 1, "pages disagree"); return seen[0];
+}
+test("a computer is online only while someone is signed in to the app, on every page", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin), online = () => isOnline(s, admin);
+  assert.equal((await beat(s, a)).status, 403); assert.equal(await online(), false);              // enrolled and running, but nobody signed in
+  assert.equal((await signIn(s, a)).status, 200); assert.equal(await online(), true);
+  assert.equal((await beat(s, a)).status, 200); assert.equal((await s.api("/api/agents", { token: admin })).data[0].user, "tech");
+  await s.api("/api/agent/offline", { token: a.token, body: {} }); assert.equal(await online(), false);   // signed out or closed: at once
+  assert.equal((await beat(s, a)).status, 403); assert.equal(await online(), false);              // opened again: needs a new sign-in
+  await signIn(s, a); assert.equal(await online(), true);
+  const db = sqlite(s); t.after(() => db.close());
   const silent = sec => db.prepare("UPDATE agents SET last_seen=?").run(new Date(Date.now() - sec * 1000).toISOString());
   silent(20); assert.equal(await online(), true); silent(31); assert.equal(await online(), false);   // power or network lost
-  db.close();
+  assert.equal((await beat(s, a)).status, 200); assert.equal(await online(), true);               // back within the same sign-in
+  db.prepare("UPDATE agents SET session_until=?").run(new Date(Date.now() - 1000).toISOString());
+  assert.equal(await online(), false); assert.equal((await beat(s, a)).status, 403);              // 8 hours are over
+  await signIn(s, a); const id = (await s.api("/api/users", { token: admin })).data.find(u => u.username === "tech").id;
+  await s.api("/api/users/" + id, { method: "PATCH", token: admin, body: { active: false } });
+  assert.equal(await online(), false); assert.equal((await beat(s, a)).status, 403);              // account disabled
   assert.equal((await s.api("/api/agent/offline", { body: {}, token: "wrong" })).status, 401);
-  await beat(s, a); await s.api("/api/agents/" + a.agentId, { method: "DELETE", token: admin });
-  assert.equal((await s.api("/api/devices", { token: admin })).data[0].connection, null);   // revoked
 });
-test("linking a computer to a device never turns off its wipe confirmation code", async t => {
+test("only an enrolled computer can sign in, and its sign-in ends when it is revoked", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin), other = await enroll(s, admin);
+  assert.equal((await signIn(s, { token: "not-enrolled" })).status, 401);
+  assert.equal((await signIn(s, a, "tech", "wrong")).status, 403);
+  assert.equal((await signIn(s, a, "auditor", PW.AUDITOR_PASSWORD)).status, 403);
+  const app = (await signIn(s, a)).data.token, first = app;
+  assert.equal((await s.api("/api/devices", { token: app })).status, 200);
+  const c = makeCert([1024]), sign = x => crypto.createHmac("sha256", crypto.createHmac("sha256", x.token).update("secure-data-wipe-certificate-v1").digest("hex")).update(c.certificate_hash).digest("hex");
+  const upload = (token, x) => s.api("/api/certificates/ingest", { token, body: { certificate: c, agentId: x.agentId, signature: sign(x) } });
+  assert.equal((await upload(await s.login("tech", PW.TECH_PASSWORD), a)).status, 403);           // a website sign-in is not a sign-in on the computer
+  assert.equal((await upload(app, other)).status, 403);                                           // signed in on another computer
+  assert.equal((await upload(app, a)).status, 201);
+  const second = (await signIn(s, a)).data.token;                                                 // a new sign-in replaces the old one
+  assert.equal((await s.api("/api/devices", { token: first })).status, 401);
+  await s.api("/api/agents/" + a.agentId, { method: "DELETE", token: admin });
+  assert.equal((await s.api("/api/devices", { token: second })).status, 401);
+  assert.equal((await signIn(s, a)).status, 401);
+});
+test("adding a device gives its enrollment code in the same step", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), tech = await s.login("tech", PW.TECH_PASSWORD), body = { id: "LAP-001", serial: "S1", model: "M" };
+  const dev = async () => (await s.api("/api/devices", { token: admin })).data[0], use = code => s.api("/api/agent/enroll", { body: { code, hostname: "PC" } });
+  assert.equal((await s.api("/api/devices", { token: tech, body })).status, 403);
+  const r = await s.api("/api/devices", { token: admin, body });
+  assert.equal(r.status, 201); assert.match(r.data.enrollment.code, /^\w{4}-\w{4}$/); assert.deepEqual([(await dev()).waiting, (await dev()).connection], [true, null]);
+  const again = () => s.api("/api/agents/enroll-code", { token: admin, body: { deviceId: "LAP-001" } });
+  assert.equal((await s.api("/api/agents/enroll-code", { token: admin, body: {} })).status, 404);     // every computer belongs to a device
+  const newer = (await again()).data.code;
+  assert.equal((await use(r.data.enrollment.code)).status, 403);                                      // a new code replaces the unused one
+  const a = (await use(newer)).data; assert.equal(a.deviceId, "LAP-001"); assert.equal((await use(newer)).status, 403);
+  assert.equal((await dev()).waiting, false); await signIn(s, a); assert.equal((await dev()).connection.online, true);
+  const b = (await use((await again()).data.code)).data;                                              // reinstalled computer: the old enrollment ends
+  assert.equal((await beat(s, a)).status, 401); assert.equal((await signIn(s, b)).status, 200);
+  assert.equal((await s.api("/api/devices/LAP-001", { method: "DELETE", token: admin })).status, 200);
+  assert.equal((await beat(s, b)).status, 401);                                                       // deleted device: its computer is out too
+});
+test("remote wipes need a signed-in computer, except for the background agent", async t => {
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin, "PC-1");
+  const wipe = () => s.api(`/api/agents/${a.agentId}/commands`, { token: admin, body: { scope: "folders", paths: ["C:\\old"], confirmText: "S-PC-1" } });
+  await beat(s, a); assert.equal((await wipe()).status, 409);
+  await signIn(s, a); const { command, code } = (await wipe()).data; assert.ok(code);
+  assert.equal((await beat(s, a)).data.command.id, command.id);
+  await s.api("/api/agent/offline", { token: a.token, body: {} });
+  assert.equal((await s.api(`/api/agent/commands/${command.id}/accept`, { token: a.token, body: { code } })).status, 403);   // signed out before accepting
+  await signIn(s, a); assert.equal((await s.api(`/api/agent/commands/${command.id}/accept`, { token: a.token, body: { code } })).status, 200);
+  assert.equal((await beat(s, a, "2.6.0-svc")).status, 200); assert.equal(await isOnline(s, admin), true);
+  await s.api("/api/agent/offline", { token: a.token, body: {} }); assert.equal(await isOnline(s, admin), false);
+  assert.equal((await beat(s, a, "2.6.0-svc")).status, 200); assert.equal(await isOnline(s, admin), true);   // no window, so no sign-in
+});
+test("changing other settings never turns off the wipe confirmation code", async t => {
   const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin);
-  await s.api("/api/devices", { token: admin, body: { id: "LAP-001", serial: "S1", model: "M" } });
-  const patch = (body, token = admin) => s.api("/api/agents/" + a.agentId, { method: "PATCH", token, body }), agent = async () => (await s.api("/api/agents", { token: admin })).data[0];
-  assert.equal((await patch({ deviceId: "NOPE" })).status, 404);
-  assert.equal((await patch({ deviceId: "LAP-001" }, await s.login("tech", PW.TECH_PASSWORD))).status, 403);
-  assert.equal((await patch({ deviceId: "LAP-001" })).status, 200);
-  assert.deepEqual([(await agent()).device_id, (await agent()).require_confirm], ["LAP-001", true]);
-  await patch({ requireConfirm: false }); assert.deepEqual([(await agent()).device_id, (await agent()).require_confirm], ["LAP-001", false]);
-  await patch({ deviceId: "" }); assert.equal((await agent()).device_id, null);
+  const patch = (body, token = admin) => s.api("/api/agents/" + a.agentId, { method: "PATCH", token, body }), required = async () => (await s.api("/api/agents", { token: admin })).data[0].require_confirm;
+  assert.equal((await patch({ requireConfirm: false }, await s.login("tech", PW.TECH_PASSWORD))).status, 403);
+  await patch({}); assert.equal(await required(), true);
+  await patch({ requireConfirm: false }); assert.equal(await required(), false);
+  await patch({}); assert.equal(await required(), false);
 });
 test("the blockchain map needs a login, hides secrets and works while the blockchain is offline", async t => {
-  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), tech = await s.login("tech", PW.TECH_PASSWORD), a = await enroll(s, admin), c = makeCert([1024]);
+  const s = await startServer(t, PW), admin = await s.login("admin", PW.ADMIN_PASSWORD), a = await enroll(s, admin), tech = (await signIn(s, a)).data.token, c = makeCert([1024]);
   assert.equal((await s.api("/api/blockchain/map")).status, 401);
   const signature = crypto.createHmac("sha256", crypto.createHmac("sha256", a.token).update("secure-data-wipe-certificate-v1").digest("hex")).update(c.certificate_hash).digest("hex");
   assert.equal((await s.api("/api/certificates/ingest", { token: tech, body: { certificate: c, agentId: a.agentId, signature } })).status, 201);

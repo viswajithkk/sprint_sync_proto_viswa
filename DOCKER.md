@@ -57,7 +57,7 @@ The VM must be able to reach the server's address (**not** `localhost`). For a c
 `SITE_ADDRESS=http://<LAN IP>`; the install commands shown on the website then include `SDW_ALLOW_HTTP=1`.
 On a Windows host, allow Docker through the firewall when asked. Use bridged networking, or NAT with the host's IP.
 
-1. On the website (Admin): **Connected → Add agent**. Optionally link a registered device (its serial is what you type to confirm a wipe).
+1. On the website (Admin): **Devices → Add device**. You get the code at once. The serial number is what you type to confirm a wipe.
 2. Copy the command for the VM's OS from the dialog. The code is single-use and valid for 30 minutes.
 
 **Linux VM** (root; needs `python3` 3.8+ and `curl`):
@@ -83,7 +83,7 @@ Use either the service or the GUI agent on a computer, not both.
 
 1. `docker compose ps` shows hardhat, api, proxy up; the Blockchain tab shows the node online.
 2. Log in, change the passwords (Account → Change password). Register a device with a serial.
-3. Add agent → run the command on a VM → it shows **Online**.
+3. Add device → run the command on a VM → it shows **Online**.
 4. On the VM create `C:\wipetest` (Windows) or `/srv/wipetest` (Linux) with a few files.
 5. Remote wipe that folder with **Code on computer: Required** → the service declines (expected). Set it to **Off** and repeat → **Completed**; the folder is gone.
 6. Open the certificate (Remote wipe requests → #1): **On blockchain**. Use Verify, then edit a downloaded copy and verify the file → **Tampered**.

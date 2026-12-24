@@ -17,7 +17,9 @@ async function api(p, { method = "GET", body, auth = true } = {}) {
   r = await api("/auth/login", { method: "POST", body: { username: "tech", password: PW }, auth: false }); token = r.data.token; ok(!!token, "technician login");
   r = await api("/health"); ok(r.data.blockchain && r.data.blockchain.reachable, "blockchain reachable");
   const devId = "TEST-" + Date.now().toString(36), serial = "SN-" + crypto.randomBytes(3).toString("hex");
-  r = await api("/devices", { method: "POST", body: { id: devId, serial, model: "Selftest Laptop", storage: "256 GB", department: "QA" } }); ok(r.status === 201, "register device");
+  const techToken = token; token = (await api("/auth/login", { method: "POST", body: { username: "admin", password: ADMIN_PASSWORD }, auth: false })).data.token;
+  r = await api("/devices", { method: "POST", body: { id: devId, serial, model: "Selftest Laptop", storage: "256 GB", department: "QA" } }); ok(r.status === 201 && !!r.data.enrollment.code, "add device and get its enrollment code");
+  const code = r.data.enrollment.code; token = techToken;
   r = await api("/wipe/sandbox/seed", { method: "POST" }); const dir = r.data.path; ok(!!dir, "create sample data: " + dir);
   r = await api("/wipe/preview", { method: "POST", body: { deviceId: devId, targetPath: "../etc" } }); ok(r.status >= 400, "path traversal blocked");
   r = await api("/wipe/preview", { method: "POST", body: { deviceId: devId, targetPath: dir } }); const pv = r.data; ok(pv.fileCount === 5, "dry-run preview lists 5 files");
@@ -39,10 +41,9 @@ async function api(p, { method = "GET", body, auth = true } = {}) {
     { pass: 3, pattern: "RANDOM", bytes_written: 10, verification: "passed", sha256_of_pass_data: crypto.randomBytes(32).toString("hex") }] };
   const ag = { certificate_id: crypto.randomUUID(), operator_id: "agent-op", hostname: "WIN-PC", target: "C:\\tmp", target_type: "directory", file_count: 1, total_bytes: 10, algorithm: "DoD-style 3-pass overwrite", started_at: "2026-12-06T10:00:00Z", completed_at: "2026-12-06T10:01:00Z", status: "SUCCESS", verification: "ALL_PASSES_VERIFIED", files: [f], tool: { name: "Secure Data Wipe Agent", version: "1.0.1" } };
   ag.certificate_hash = cert.hashOf(ag);
-  const techToken = token; token = (await api("/auth/login", { method: "POST", body: { username: "admin", password: ADMIN_PASSWORD }, auth: false })).data.token;
-  const code = (await api("/agents/enroll-code", { method: "POST", body: {} })).data.code; token = techToken;
   const agent = (await api("/agent/enroll", { method: "POST", body: { code, hostname: "WIN-PC" }, auth: false })).data;
   const hmac = (k, v) => crypto.createHmac("sha256", k).update(v).digest("hex"), signature = hmac(hmac(agent.token, "secure-data-wipe-certificate-v1"), ag.certificate_hash);
+  token = agent.token; r = await api("/agent/login", { method: "POST", body: { username: "tech", password: PW } }); token = r.data.token; ok(r.status === 200 && r.data.deviceId === devId, "sign in on the enrolled computer");
   r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId } }); ok(r.status === 403, "unsigned certificate rejected");
   r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, deviceId: devId, agentId: agent.agentId, signature } }); ok(r.status === 201 && r.data.anchor_status === "anchored", "agent certificate ingested + anchored");
   r = await api("/certificates/ingest", { method: "POST", body: { certificate: ag, agentId: agent.agentId, signature } }); ok(r.status === 409, "duplicate certificate rejected");

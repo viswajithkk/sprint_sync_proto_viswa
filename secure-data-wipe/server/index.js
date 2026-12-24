@@ -45,12 +45,16 @@ app.get("/api/health", wrap(async (req, res) => {
 app.get("/api/config", (req, res) => res.json({ organization: cfg.org, version: cfg.version, methods: Object.entries(cert.METHODS).map(([id, m]) => ({ id, label: m.label })) }));
 
 // ================= auth =================
-app.post("/api/auth/login", limiter("login", 20), wrap(async (req, res) => {
+async function checkLogin(req) {
   const username = str(req.body && req.body.username, 60), password = String((req.body && req.body.password) || "");
   count(`login-user|${username.toLowerCase()}`, 100);   // guesses at one account spread over many addresses
   const u = db.prepare("SELECT * FROM users WHERE username=? AND active=1").get(username);
   const good = await auth.compare(password, u ? u.password_hash : auth.DUMMY_HASH);
   if (!u || !good) { audit({ username: username || "?", role: "-" }, "Login failed", req.ip); throw httpError(401, "Invalid username or password"); }
+  return u;
+}
+app.post("/api/auth/login", limiter("login", 20), wrap(async (req, res) => {
+  const u = await checkLogin(req);
   audit(u, "Login", req.ip);
   res.json({ token: auth.sign(u), user: auth.pub(u) });
 }));
@@ -94,26 +98,38 @@ app.patch("/api/users/:id", A, ADMIN, (req, res) => {
 });
 
 // ================= devices =================
-app.get("/api/devices", A, (req, res) => { const m = deviceConnections(); res.json(db.prepare("SELECT * FROM devices ORDER BY created_at DESC").all().map(d => ({ ...d, connection: m.get(d.id) || null }))); });
+app.get("/api/devices", A, (req, res) => {
+  const m = deviceConnections(), codes = new Map(db.prepare("SELECT device_id,MAX(expires_at) e FROM enroll_codes WHERE used_at IS NULL AND expires_at>? GROUP BY device_id").all(now()).map(c => [c.device_id, c.e]));
+  // waiting: an enrollment code was made and no computer has used it yet
+  res.json(db.prepare("SELECT * FROM devices ORDER BY created_at DESC").all().map(d => ({ ...d, connection: m.get(d.id) || null, waiting: !m.has(d.id) && codes.has(d.id) })));
+});
 app.get("/api/devices/:id", A, (req, res) => {
   const d = db.prepare("SELECT * FROM devices WHERE id=?").get(req.params.id);
   if (!d) throw httpError(404, "Device not found");
   res.json({ ...d, certificates: db.prepare("SELECT id,issued_at,algorithm,anchor_status FROM certificates WHERE device_id=? ORDER BY issued_at DESC").all(d.id) });
 });
-app.post("/api/devices", A, WRITE, (req, res) => {
+// Adding a device and getting the enrollment code for its computer is one step.
+app.post("/api/devices", A, ADMIN, (req, res) => {
   const b = req.body || {}, id = str(b.id, 40), serial = str(b.serial, 80), model = str(b.model, 120);
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(id)) throw httpError(400, "Device ID: letters, digits . _ - only");
   if (!serial || !model) throw httpError(400, "Serial number and model are required");
   if (db.prepare("SELECT 1 FROM devices WHERE id=?").get(id)) throw httpError(409, "Device ID already exists");
   const status = ["Ready", "Pending Review"].includes(b.status) ? b.status : "Ready";
-  db.prepare("INSERT INTO devices(id,serial,model,storage,department,status,created_at) VALUES(?,?,?,?,?,?,?)").run(id, serial, model, str(b.storage, 60), str(b.department, 80), status, now());
-  audit(req.user, "Device registered", `${id} (${serial})`);
-  res.status(201).json(db.prepare("SELECT * FROM devices WHERE id=?").get(id));
+  const enrollment = db.transaction(() => {
+    db.prepare("INSERT INTO devices(id,serial,model,storage,department,status,created_at) VALUES(?,?,?,?,?,?,?)").run(id, serial, model, str(b.storage, 60), str(b.department, 80), status, now());
+    audit(req.user, "Device registered", `${id} (${serial})`);
+    return enrollCode(id, req.user);
+  })();
+  res.status(201).json({ ...db.prepare("SELECT * FROM devices WHERE id=?").get(id), enrollment });
 });
 app.delete("/api/devices/:id", A, ADMIN, (req, res) => {
   if (db.prepare("SELECT 1 FROM certificates WHERE device_id=?").get(req.params.id)) throw httpError(409, "Device has certificates and cannot be deleted");
-  if (!db.prepare("DELETE FROM devices WHERE id=?").run(req.params.id).changes) throw httpError(404, "Device not found");
-  audit(req.user, "Device deleted", req.params.id); res.json({ ok: true });
+  db.transaction(() => {
+    if (!db.prepare("DELETE FROM devices WHERE id=?").run(req.params.id).changes) throw httpError(404, "Device not found");
+    db.prepare("DELETE FROM enroll_codes WHERE device_id=? AND used_at IS NULL").run(req.params.id);
+    revokeAgents(req.params.id, req.user, "device deleted");
+    audit(req.user, "Device deleted", req.params.id);
+  })(); res.json({ ok: true });
 });
 
 // ================= wipe (disabled unless ENABLE_WEB_WIPE=true; the Windows agent does the wiping) =================
@@ -236,7 +252,8 @@ app.post("/api/certificates/ingest", A, WRITE, certJson, wrap(async (req, res) =
   const v = await validateTrusted(c);
   if (!v.ok) throw httpError(422, "Certificate rejected: " + v.errors.slice(0, 5).join("; "));
   const agent = signingAgent(req.body.agentId, req.body.signature, c.certificate_hash);
-  if (!agent) throw httpError(403, "This certificate is not signed by an enrolled computer. Enroll the computer (Connected > Add agent), then submit it again from the agent.");
+  if (!agent) throw httpError(403, "This certificate is not signed by an enrolled computer. Add the device on the website, enroll this computer with its code, then submit it again from the app.");
+  if (req.user.app_agent !== agent.id) throw httpError(403, "Sign in in the app on the enrolled computer (version 2.6 or newer) to upload its certificates.");
   if (db.prepare("SELECT 1 FROM certificates WHERE hash=? OR id=?").get(c.certificate_hash, c.certificate_id)) throw httpError(409, "This certificate is already registered");
   const deviceId = str(req.body.deviceId, 40) || str(c.device_id, 40) || str(c.hostname, 40);
   db.prepare("INSERT INTO certificates(id,device_id,hash,algorithm,operator_id,source,json,anchor_status,issued_at,submitted_by,agent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
@@ -295,14 +312,22 @@ app.get("/api/audit", A, READ_AUDIT, (req, res) => res.json(db.prepare("SELECT s
 app.get("/api/audit/verify", A, READ_AUDIT, (req, res) => res.json(verifyAudit()));
 
 // ================= connected agents: enrollment, heartbeat, list =================
-// Agents report every 10 s. A computer is online if it was heard from in the last 30 s and has not said goodbye since.
+// Agents report every 10 s. A computer is online if it was heard from in the last 30 s, has not said goodbye since, and somebody
+// is signed in to the app on it. A background agent has no window to sign in, so for that one being connected is enough.
 // This is the only place that decides it, so every page shows the same status.
 const ONLINE_MS = 30000;
+function sessionUser(a) {   // who is signed in to the desktop app on this computer, or null
+  if (!a.session || a.session_until < now()) return null;
+  const u = db.prepare("SELECT * FROM users WHERE id=? AND active=1 AND token_version=?").get(a.session_user, a.session_version);
+  return u && APP_ROLES.includes(u.role) ? u : null;
+}
+const APP_ROLES = ["Admin", "Technician"];
+const canWork = a => !!a.service || !!sessionUser(a);
 const connection = a => { const seen = a.last_seen ? Date.now() - Date.parse(a.last_seen) : null;
-  return { online: seen !== null && seen < ONLINE_MS && !a.offline_at, seen_seconds: seen === null ? null : Math.max(0, Math.round(seen / 1000)) }; };
+  return { online: seen !== null && seen < ONLINE_MS && !a.offline_at && canWork(a), seen_seconds: seen === null ? null : Math.max(0, Math.round(seen / 1000)) }; };
 function deviceConnections() {   // device ID -> its most recently seen computer
   const m = new Map();
-  for (const a of db.prepare("SELECT device_id,hostname,last_seen,offline_at FROM agents WHERE revoked=0 AND device_id IS NOT NULL ORDER BY last_seen").all()) {
+  for (const a of db.prepare("SELECT * FROM agents WHERE revoked=0 AND device_id IS NOT NULL ORDER BY last_seen").all()) {
     const c = { hostname: a.hostname, ...connection(a) }, old = m.get(a.device_id); if (!old || c.online || !old.online) m.set(a.device_id, c);
   }
   return m;
@@ -321,14 +346,20 @@ function agentAuth(req, res, next) {
   db.prepare("UPDATE agents SET last_seen=?, offline_at=NULL WHERE id=?").run(now(), a.id);   // any call counts as a sign of life, also during a long wipe
   req.agent = a; next();
 }
-// Admin creates a single-use code (valid 30 min); the agent exchanges it for its own secret token.
+const NEED_LOGIN = "Nobody is signed in on this computer. Sign in in the app (version 2.6 or newer).";
+const revokeAgents = (deviceId, user, why) => { for (const a of db.prepare("SELECT id FROM agents WHERE device_id=? AND revoked=0").all(deviceId)) { db.prepare("UPDATE agents SET revoked=1 WHERE id=?").run(a.id); audit(user, "Agent revoked", `${a.id}: ${why}`); } };
+// A single-use code (valid 30 min) for the computer of one device; the agent exchanges it for its own secret token. A new code replaces an unused one.
+function enrollCode(deviceId, user) {
+  const code = newCode(), expires = new Date(Date.now() + 30 * 60000).toISOString();
+  db.prepare("DELETE FROM enroll_codes WHERE device_id=? AND used_at IS NULL").run(deviceId);
+  db.prepare("INSERT INTO enroll_codes(code_hash,device_id,created_by,expires_at) VALUES(?,?,?,?)").run(sha(code), deviceId, user.username, expires);
+  audit(user, "Agent enrollment code created", `for device ${deviceId}`);
+  return { code, expires, deviceId };
+}
 app.post("/api/agents/enroll-code", A, ADMIN, (req, res) => {
   const dev = str(req.body && req.body.deviceId, 40);
-  if (dev && !db.prepare("SELECT 1 FROM devices WHERE id=?").get(dev)) throw httpError(404, "Device not found");
-  const code = newCode(), exp = new Date(Date.now() + 30 * 60000).toISOString();
-  db.prepare("INSERT INTO enroll_codes(code_hash,device_id,created_by,expires_at) VALUES(?,?,?,?)").run(sha(code), dev || null, req.user.username, exp);
-  audit(req.user, "Agent enrollment code created", dev ? `for device ${dev}` : "no device linked");
-  res.status(201).json({ code, expires: exp, deviceId: dev || null });
+  if (!db.prepare("SELECT 1 FROM devices WHERE id=?").get(dev)) throw httpError(404, "Device not found");
+  res.status(201).json(enrollCode(dev, req.user));
 });
 app.post("/api/agent/enroll", limiter("enroll", 10), (req, res) => {
   const b = req.body || {};
@@ -338,17 +369,31 @@ app.post("/api/agent/enroll", limiter("enroll", 10), (req, res) => {
   const token = crypto.randomBytes(32).toString("hex"), id = uid("AGT");
   db.transaction(() => {
     if (!db.prepare("UPDATE enroll_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL").run(now(), row.code_hash).changes) throw httpError(403, "Code already used");
-    db.prepare("INSERT INTO agents(id,device_id,hostname,os,agent_version,token_hash,sign_key,enrolled_at,last_ip) VALUES(?,?,?,?,?,?,?,?,?)")
-      .run(id, row.device_id, str(b.hostname, 80), str(b.os, 60), str(b.agentVersion, 20), sha(token), signKey(token), now(), req.ip);
+    if (row.device_id) revokeAgents(row.device_id, { username: row.created_by, role: "Admin" }, `replaced by ${id}`);   // one device is one computer
+    db.prepare("INSERT INTO agents(id,device_id,hostname,os,agent_version,token_hash,sign_key,enrolled_at,last_ip,service) VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .run(id, row.device_id, str(b.hostname, 80), str(b.os, 60), str(b.agentVersion, 20), sha(token), signKey(token), now(), req.ip, isService(b.agentVersion));
   })();
   audit({ username: row.created_by, role: "Admin" }, "Agent enrolled", `${id} host=${str(b.hostname, 80)} device=${row.device_id || "-"}`);
   res.status(201).json({ agentId: id, token, deviceId: row.device_id });
 });
+const isService = version => (/-svc$/.test(str(version, 20)) ? 1 : 0);
+// Sign-in in the desktop app. The computer's own token is needed too, so only an enrolled computer can do this.
+app.post("/api/agent/login", limiter("login", 20), agentAuth, wrap(async (req, res) => {
+  let u; try { u = await checkLogin(req); } catch (e) { throw e.status === 401 ? httpError(403, e.message) : e; }   // 401 is kept for a revoked computer
+  if (u.must_change) throw httpError(403, "Log in on the website first and choose your own password.");
+  if (!APP_ROLES.includes(u.role)) throw httpError(403, "Auditor accounts are read-only. Use a Technician or Admin account.");
+  const sid = crypto.randomBytes(16).toString("hex"), until = new Date(Date.now() + auth.SESSION_HOURS * 3600000).toISOString();
+  db.prepare("UPDATE agents SET session=?, session_user=?, session_version=?, session_until=? WHERE id=?").run(sid, u.id, u.token_version, until, req.agent.id);
+  audit(u, "Signed in on computer", `${req.agent.id} (${req.agent.hostname}) device=${req.agent.device_id || "-"}`);
+  res.json({ token: auth.sign(u, { agt: req.agent.id, sid }), user: auth.pub(u), until, deviceId: req.agent.device_id });
+}));
 app.post("/api/agent/heartbeat", agentAuth, (req, res) => {
   const b = req.body || {}, num = v => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
   const drives = (Array.isArray(b.drives) ? b.drives : []).slice(0, 26).map(d => ({ path: str(d && d.path, 10), label: str(d && d.label, 40), system: !!(d && d.system), total: num(d && d.total), free: num(d && d.free) }));
   db.prepare("UPDATE agents SET last_seen=?, drives=?, hostname=COALESCE(NULLIF(?,''),hostname), agent_version=COALESCE(NULLIF(?,''),agent_version), last_ip=? WHERE id=?")
     .run(now(), JSON.stringify(drives), str(b.hostname, 80), str(b.agentVersion, 20), req.ip, req.agent.id);
+  if (str(b.agentVersion, 20)) { req.agent.service = isService(b.agentVersion); db.prepare("UPDATE agents SET service=? WHERE id=?").run(req.agent.service, req.agent.id); }
+  if (!canWork(req.agent)) throw httpError(403, NEED_LOGIN);
   sweepCommands();
   const c = db.prepare("SELECT * FROM commands WHERE agent_id=? AND status IN ('pending','awaiting_code','accepted') ORDER BY created_at LIMIT 1").get(req.agent.id);
   let command = null;
@@ -358,12 +403,12 @@ app.post("/api/agent/heartbeat", agentAuth, (req, res) => {
   }
   res.json({ ok: true, command, serverTime: now() });
 });
-app.post("/api/agent/offline", agentAuth, (req, res) => { db.prepare("UPDATE agents SET offline_at=? WHERE id=?").run(now(), req.agent.id); res.json({ ok: true }); });
+app.post("/api/agent/offline", agentAuth, (req, res) => { db.prepare("UPDATE agents SET offline_at=?, session=NULL WHERE id=?").run(now(), req.agent.id); res.json({ ok: true }); });   // app closed or signed out, or service stopped
 app.get("/api/agents", A, ADMIN, (req, res) => {
   res.json(db.prepare("SELECT a.*, d.model AS device_model, d.serial AS device_serial FROM agents a LEFT JOIN devices d ON d.id=a.device_id WHERE a.revoked=0 ORDER BY a.enrolled_at DESC").all().map(a => ({
     id: a.id, device_id: a.device_id, device_model: a.device_model, device_serial: a.device_serial, require_confirm: !!a.require_confirm, hostname: a.hostname, os: a.os, agent_version: a.agent_version,
     drives: JSON.parse(a.drives), enrolled_at: a.enrolled_at, last_seen: a.last_seen, last_ip: a.last_ip,
-    ...connection(a) })));
+    user: (sessionUser(a) || {}).username || null, service: !!a.service, ...connection(a) })));
 });
 app.delete("/api/agents/:id", A, ADMIN, (req, res) => {
   if (!db.prepare("UPDATE agents SET revoked=1 WHERE id=? AND revoked=0").run(req.params.id).changes) throw httpError(404, "Agent not found");
@@ -392,12 +437,6 @@ app.patch("/api/agents/:id", A, ADMIN, (req, res) => {
   const a = db.prepare("SELECT * FROM agents WHERE id=? AND revoked=0").get(req.params.id);
   if (!a) throw httpError(404, "Agent not found");
   const b = req.body || {};
-  if (b.deviceId !== undefined) {                       // link the computer to a registered device, or unlink it
-    const dev = str(b.deviceId, 40) || null;
-    if (dev && !db.prepare("SELECT 1 FROM devices WHERE id=?").get(dev)) throw httpError(404, "Device not found");
-    db.prepare("UPDATE agents SET device_id=? WHERE id=?").run(dev, a.id);
-    audit(req.user, "Agent linked to device", `${a.id} (${a.hostname}): ${dev || "not linked"}`);
-  }
   if (b.requireConfirm === undefined) return res.json({ ok: true, require_confirm: !!a.require_confirm });
   const v = b.requireConfirm ? 1 : 0;
   db.prepare("UPDATE agents SET require_confirm=? WHERE id=?").run(v, a.id);
@@ -441,6 +480,7 @@ app.post("/api/commands/:id/cancel", A, ADMIN, (req, res) => {
 const ownCmd = req => { const c = db.prepare("SELECT * FROM commands WHERE id=? AND agent_id=?").get(req.params.id, req.agent.id); if (!c) throw httpError(404, "Command not found"); return c; };
 app.post("/api/agent/commands/:id/accept", agentAuth, (req, res) => {
   sweepCommands();
+  if (!canWork(req.agent)) throw httpError(403, NEED_LOGIN);
   const c = ownCmd(req), who = { username: c.requested_by, role: "Admin" };
   if (!["awaiting_code", "accepted"].includes(c.status)) throw httpError(409, `This request is no longer waiting for approval (${c.status})`);
   if (c.require_code) {

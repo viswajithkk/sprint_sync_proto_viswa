@@ -41,7 +41,9 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 - Hash-chained, append-only **audit log** with a one-click chain integrity check.
 - **Blockchain map**: devices, certificates and blocks as a live map. Click a certificate to check it, drag across the timeline to filter by date,
   search, or try to tamper with a copy and watch the check fail. Contract details and the latest blocks are below it.
-- **Connection status** on Devices, Connected and the map comes from one rule: online means heard from in the last 30 seconds. Closing the agent shows Offline at once.
+- **Connection status** on Devices, Connected and the map comes from one rule: online means that someone is signed in to the app
+  on that computer and it was heard from in the last 30 seconds. Signing out or closing the app shows Offline at once. The background agent has no window,
+  so it is online while it runs.
 
 **Desktop app (Windows + Linux)**
 - Dry-run scan, typed confirmation phrase (`WIPE 12 FILES`) and a final dialog before anything is touched.
@@ -52,13 +54,13 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
 
 **Unattended service agent (Windows + Linux)**
 - `secure_data_wipe_headless.py` runs with no window: a systemd service on Linux, a SYSTEM scheduled task on Windows.
-- IT admins install it remotely with one command shown in **Connected → Add agent**
+- IT admins install it remotely with one command shown after **Devices → Add device**
   (the server hosts the installers at `/agent/install.ps1` and `/agent/install.sh`). Needs Python 3.8+ (the Windows installer adds it with winget if missing).
 - A service has no screen, so requests that need the on-computer code are declined. For unattended computers an Admin sets **Code on computer** to Off.
 - Linux supports remote wipe of specific folders; "All data drives" is Windows-only.
 
 **Connected devices and remote wipe (Admin only)**
-- Enroll a computer with a one-time code (valid 30 minutes). The agent then sends a heartbeat every 10 seconds
+- **Add device** registers a computer and gives its one-time enrollment code (valid 30 minutes) in one step. While someone is signed in to the app on it, it sends a heartbeat every 10 seconds
   (computer name, fixed drives, free space) and shows Online/Offline on the website. Admins can revoke it.
 - Remote wipe of **specific folders** or **all data drives** (every fixed drive except the Windows drive).
 - The Admin must type the device serial (or computer name if unlinked) and tick an acknowledgement.
@@ -112,14 +114,14 @@ Update a running server from Windows: edit the `KEY` and `HOST` lines at the top
 
 ### Computers to be wiped
 
-- **Remote, for IT teams (recommended):** Admin → Connected → **Add agent**, then run the command shown for Windows or Linux. See [DOCKER.md](DOCKER.md#3-virtual-machines-as-the-computers-to-be-wiped).
+- **Remote, for IT teams (recommended):** Admin → Devices → **Add device**, then run the command shown for Windows or Linux. See [DOCKER.md](DOCKER.md#3-virtual-machines-as-the-computers-to-be-wiped).
   Without Docker, copy the files from `secure-data-wipe-agent/` into `secure-data-wipe/agent-dist/` so the server can serve them at `/agent/`.
 - **Desktop app, technician at the keyboard:** install it from the project's Releases page.
   - Windows 10/11: run `SecureDataWipe-Agent-Setup.exe`, then open **Secure Data Wipe** from the Start menu or search. Uninstall it under Settings > Apps.
   - Ubuntu 22.04+ / Debian 12+: `sudo apt install ./secure-data-wipe.deb`, then open it from the app menu or run `secure-data-wipe`. Remove it with `sudo apt remove secure-data-wipe`.
 
 See [`secure-data-wipe-agent/README.md`](secure-data-wipe-agent/README.md) for connecting, enrolling and remote wipe on the computer side.
-To appear under **Connected**: Admin → Connected → **Add agent** → copy the code → agent's *Server connection* tab → *Device enrollment*.
+To enroll a computer: Admin → Devices → **Add device** → enter the code in the app → sign in. Remote wipes need a computer that is online.
 
 ## Default accounts
 
@@ -129,8 +131,8 @@ first start, or leave them empty: random temporary passwords are then printed on
 | Capability | Admin | Technician | Auditor |
 |---|:-:|:-:|:-:|
 | View overview, certificates, blockchain, verify | yes | yes | yes |
-| Register devices, ingest certificates | yes | yes | no |
-| Delete devices, manage users, connected devices, remote wipe | yes | no | no |
+| Sign in to the app, submit certificates | yes | yes | no |
+| Add and delete devices, manage users, connected devices, remote wipe | yes | no | no |
 | View logs and audit log | yes | no | yes |
 
 ## Configuration (`.env`)
@@ -171,13 +173,13 @@ All JSON. Send `Authorization: Bearer <token>` except on public routes.
 | | `POST /api/devices` | Admin, Technician |
 | | `DELETE /api/devices/:id` | Admin |
 | Certificates | `GET /api/certificates[/:id]` | any user |
-| | `POST /api/certificates/ingest` (signed by an enrolled agent) | Admin, Technician |
+| | `POST /api/certificates/ingest` (signed by an enrolled agent, with a sign-in from that computer) | Admin, Technician |
 | Verification | `GET /api/verify/:ref`, `POST /api/verify` | **public** |
 | Stats, chain | `GET /api/stats`, `GET /api/blockchain` | any user |
 | Audit, logs | `GET /api/audit`, `/api/audit/verify`, `/api/logs` | Admin, Auditor |
 | Agents | `POST /api/agents/enroll-code`, `GET /api/agents`, `PATCH/DELETE /api/agents/:id` | Admin |
 | Remote wipe | `POST /api/agents/:id/commands`, `GET /api/commands`, `POST /api/commands/:id/cancel` | Admin |
-| Agent channel | `POST /api/agent/enroll` (code), `POST /api/agent/heartbeat`, `POST /api/agent/commands/:id/{accept,decline,progress,certificate,result}` | enrollment code / agent token |
+| Agent channel | `POST /api/agent/enroll` (code), `POST /api/agent/login`, `POST /api/agent/offline`, `POST /api/agent/heartbeat`, `POST /api/agent/commands/:id/{accept,decline,progress,certificate,result}` | enrollment code / agent token |
 | Agent downloads | `GET /agent/*` (installers, agent scripts) | **public** |
 | Legacy web wipe | `/api/wipe/*` | disabled unless `ENABLE_WEB_WIPE=true` |
 

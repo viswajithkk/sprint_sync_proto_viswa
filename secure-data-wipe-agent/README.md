@@ -20,10 +20,11 @@ token and settings but keeps `certificates/`, your proof of erasure. Also **Revo
 `installer/windows/build.ps1` and `installer/linux/build-deb.sh` write them to `dist/`. GitHub Actions builds and tests both.
 
 ## Use
-* **Server connection** tab -> log in with a Technician/Admin account (password never saved).
-* **Device enrollment** (same tab): an Admin opens the website -> Connected -> Add agent, copies the 8-character code, and you
-  enter it here -> Enroll this computer. The agent then sends a heartbeat every 10 seconds (computer name, fixed drives and free
-  space) and appears Online on the website. It reconnects automatically on every start.
+* **Enroll** (first time only): an Admin adds this computer on the website (Devices -> Add device) and gets an 8-character code. Enter the
+  server address and the code. You cannot sign in before this.
+* **Sign in** with a Technician/Admin account every time you open the app (password never saved). The computer is then **Online**, in the
+  app and on the website, and sends a heartbeat every 10 seconds (computer name, fixed drives and free space). It is **Offline** after you
+  sign out, close the app or lose the network, and after 8 hours, when you sign in again.
   `agent_state.json` (in the folder above) holds this computer's secret token: keep it private. "Forget enrollment" stops it;
   an Admin can also Revoke it on the website, after which the agent stops and asks for a new code.
 * **Secure Wipe** tab -> choose target -> Scan (dry run) -> type the phrase shown -> START WIPE.
@@ -31,11 +32,12 @@ token and settings but keeps `certificates/`, your proof of erasure. Also **Revo
   with its secret token, and the server refuses unsigned ones.
 
 ## Remote wipe (requested by an Admin on the website)
-While enrolled and running, the agent can receive a remote wipe request. If this computer's setting is "Code required" (default), a
+While someone is signed in, the app can receive a remote wipe request. If this computer's setting is "Code required" (default), a
 window appears showing who asked and exactly what will be destroyed; enter the code the Admin gives you to allow it, or press Cancel to
 refuse. Nothing is erased before you accept. If the Admin turned the code off for this computer, the wipe starts automatically.
 It covers either the folders the Admin named or every non-Windows fixed drive (never the Windows drive), uploads one certificate per
-item, and reports skipped items. Keep the agent running (and the window open) on computers that should be reachable.
+item, and reports skipped items. Computers that must be reachable without anyone
+signed in need the background agent instead (`secure_data_wipe_headless.py`).
 
 ## HTTPS
 Both agents refuse unencrypted `http://` servers. For a closed test network, tick "Allow unencrypted HTTP" (desktop agent), or use

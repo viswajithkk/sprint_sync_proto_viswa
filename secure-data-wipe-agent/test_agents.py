@@ -64,8 +64,7 @@ def sample(name):
 
 
 def new_code(device):
-    web("/devices", {"id": device, "serial": "SN-" + device, "model": "Test PC"})
-    return web("/agents/enroll-code", {"deviceId": device})["code"]
+    return web("/devices", {"id": device, "serial": "SN-" + device, "model": "Test PC"})["enrollment"]["code"]
 
 
 def request_wipe(agent_id, device, *paths):
@@ -130,19 +129,54 @@ class Agents(unittest.TestCase):
         sys.modules["agent"] = agent
         spec.loader.exec_module(agent)
         url = agent.server_url(BASE, True)
-        r = agent.Server().enroll(url, new_code("DESK-1"), "TEST-PC", "Test", True)
-        agent.save_json(agent.STATE_FILE, {"agentId": r["agentId"], "token": r["token"], "server": url})
-        agent_id, prompts = r["agentId"], []
-        app = agent.App()
+        prompts, app = [], agent.App()
         tick = lambda: (app.update(), time.sleep(.05))
+        status, tabs = lambda: app.pill.cget("text"), lambda: [app.nb.tab(t, "state") for t in (app.tab_wipe, app.tab_certs, app.tab_account)]
+
+        def sign_in(password=os.environ["TECH_PASSWORD"]):
+            app.user.set("tech")
+            app.pw.set(password)
+            app.do_sign_in()
         errors = mock.patch.object(agent.messagebox, "showerror", side_effect=lambda t, m, **k: prompts.append(m))
         try:
-            until(lambda: app.pc_pill.cget("text") == "This PC: Online", "app shows online", tick=tick)
+            app.update()                                      # not enrolled: only the enrollment screen, no sign-in
+            self.assertEqual((status(), tabs()), ("Offline", ["hidden", "hidden", "normal"]))
+            self.assertTrue(app.enroll_card.winfo_ismapped() and not app.signin_card.winfo_ismapped())
+            app.url.set(url)
+            app.allow_http.set(True)
+            app.code.set("AAAA-AAAA")
+            app.do_enroll()
+            until(lambda: "Invalid" in app.enr_lbl.cget("text"), "wrong enrollment code refused", tick=tick)
+            app.code.set(new_code("DESK-1"))
+            app.do_enroll()
+            until(lambda: app.agent_state.get("token"), "enrolled in the app", tick=tick)
+            app.update()
+            self.assertTrue(app.signin_card.winfo_ismapped() and not app.enroll_card.winfo_ismapped())
+            self.assertEqual((status(), tabs(), app.device.get()), ("Offline", ["normal"] * 3, "DESK-1"))
+            agent_id = app.agent_state["agentId"]
+            self.assertFalse(online(agent_id), "online before anybody signed in")
+
+            sign_in("wrong password")
+            until(lambda: "Invalid" in app.conn_lbl.cget("text"), "wrong password refused", tick=tick)
+            self.assertEqual((status(), online(agent_id)), ("Offline", False))
+            sign_in()
+            until(lambda: status() == "Online: tech", "app shows online", tick=tick)
             self.assertTrue(online(agent_id))
+            app.do_sign_out()
+            self.assertEqual((status(), online(agent_id)), ("Offline", False))
+
+            sign_in()                                         # a network failure shows Offline, and it recovers without a new sign-in
+            until(lambda: status() == "Online: tech", "online again", tick=tick)
+            with mock.patch.object(agent, "HEARTBEAT_SECONDS", .5):
+                app.do_sign_out()
+                sign_in()
+                until(lambda: status() == "Online: tech", "online with a fast heartbeat", tick=tick)
+                with mock.patch.object(agent.Server, "heartbeat", side_effect=agent.ApiError(0, "no network")):
+                    until(lambda: status() == "Offline", "offline without a network", tick=tick)
+                until(lambda: status() == "Online: tech", "online when the network is back", tick=tick)
 
             folder = sample("desk-local")                     # wipe at the keyboard, then a signed upload
             path, cert = agent.run_wipe(str(folder), "tech", "DESK-1", "DOD_3PASS", 2, lambda *a: None, lambda *a: None, agent.threading.Event())
-            app.server.connect(BASE, "tech", os.environ["TECH_PASSWORD"], True)
             self.assertIn("anchored", app.submit_one(path, cert))
             self.assertEqual(web("/verify/" + cert["certificate_id"])["status"], "VALID")
 
@@ -157,6 +191,17 @@ class Agents(unittest.TestCase):
 
             app.on_close()
             self.assertFalse(online(agent_id), "still online after the app closed")
+            app = agent.App()                                 # opened again: Offline until somebody signs in
+            app.update()
+            self.assertEqual((status(), online(agent_id)), ("Offline", False))
+            sign_in()
+            until(lambda: status() == "Online: tech", "online after opening again", tick=tick)
+            self.assertTrue(online(agent_id))
+            web("/agents/" + agent_id, method="DELETE")       # revoked on the website: back to the enrollment screen
+            until(lambda: not app.agent_state, "revoked", tick=tick)
+            app.update()
+            self.assertEqual((status(), tabs(), app.enroll_card.winfo_ismapped()), ("Offline", ["hidden", "hidden", "normal"], 1))
+            app.on_close()
         finally:
             app.hb_stop.set()
 

@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SERVER="${SDW_SERVER:-}"; CODE="${SDW_CODE:-}"; DIR="${SDW_DIR:-/opt/secure-data-wipe-agent}"
-[ -n "$SERVER" ] && [ -n "$CODE" ] || { echo "Set SDW_SERVER (e.g. https://wipe.example.org) and SDW_CODE (from Connected > Add agent)." >&2; exit 1; }
+[ -n "$SERVER" ] && [ -n "$CODE" ] || { echo "Set SDW_SERVER (e.g. https://wipe.example.org) and SDW_CODE (from Devices > Add device)." >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || { echo "Run as root (use sudo)." >&2; exit 1; }
 SERVER="${SERVER%/}"
 PROTO="=https"; ENROLL_ARGS=()

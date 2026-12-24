@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $server = $env:SDW_SERVER; $code = $env:SDW_CODE
-if (-not $server -or -not $code) { throw 'Set $env:SDW_SERVER (e.g. https://wipe.example.org) and $env:SDW_CODE (from Connected > Add agent) first.' }
+if (-not $server -or -not $code) { throw 'Set $env:SDW_SERVER (e.g. https://wipe.example.org) and $env:SDW_CODE (from Devices > Add device) first.' }
 $server = $server.TrimEnd('/')
 if ($server -notmatch '^https?://') { throw 'SDW_SERVER must start with https://' }
 $allowHttp = $server -match '^http://'
