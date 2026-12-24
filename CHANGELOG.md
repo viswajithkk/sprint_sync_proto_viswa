@@ -2,7 +2,7 @@
 
 The server, the desktop app and the background agent share one version number.
 
-## 0.9.0-beta (not released yet)
+## 0.9.0-beta (24 December 2026)
 
 First public beta.
 
@@ -19,6 +19,7 @@ First public beta.
 - The certificate list shows and searches all certificates, not only the newest 500.
 - Passwords set by an Admin are temporary, wrong guesses from elsewhere no longer lock a user out, and blocked users stay signed out after they are enabled again.
 - The audit check notices when the newest entries were deleted.
+- After the test blockchain restarts empty, every certificate is recorded again, also when a new certificate arrives first.
 - Usernames that differ only in upper and lower case, and serial numbers used twice, are refused.
 
 **Desktop app (Windows and Linux)**
@@ -31,6 +32,10 @@ First public beta.
 - Installers for Windows 10/11 and for Ubuntu 22.04+ / Debian 12+.
 - Light and dark look around one moving circle that shows the state.
 
+**Both agents**
+- A wipe of all data drives reports what it left out (drives that cannot be read, deleted files in the Recycle Bin, folders of Windows), and then the device is not shown as "Data drives wiped".
+
 **Background agent (Windows and Linux)**
+- Refuses its own folder and everything in it.
 - Runs without a window, for computers that an IT team wipes remotely.
 - Enrolling a computer again while the agent is running works.

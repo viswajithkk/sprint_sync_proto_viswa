@@ -22,7 +22,7 @@ module.exports = {
   chainKey: e.CHAIN_PRIVATE_KEY || "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
   dataDir: path.resolve(ROOT, e.DATA_DIR || "data"),
   wipeRoot: path.resolve(ROOT, e.WIPE_ROOT || "wipe-zone"),
-  webWipe: e.ENABLE_WEB_WIPE === "true",   // website wipe is disabled: wiping is done by the Windows agent
+  webWipe: e.ENABLE_WEB_WIPE === "true",   // website wipe is disabled: wiping is done by the agents
   org: e.ORG_NAME || "Secure Data Wipe",
   jwtSecret: e.JWT_SECRET || "",
   seed: {

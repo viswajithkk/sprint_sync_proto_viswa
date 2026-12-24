@@ -35,6 +35,9 @@ GitHub runs all of these on every pull request, and also builds and tests the Wi
 
 1. Set the same version in both `package.json` files, their `package-lock.json` files and `APP_VERSION` in both agents (the background agent adds `-svc`). Run the version check above.
 2. Update the changelog and merge to `main`.
-3. Push a tag with that version, such as `v0.9.0-beta`. GitHub tests everything, publishes the Docker images and puts the installers on the Releases page. A version with a `-` is marked as a pre-release and does not become the `latest` image.
+3. On the Actions page, run the **Release** workflow by hand. This rehearsal builds and tests everything and checks the Docker Hub sign-in, but publishes nothing.
+4. Push a tag with that version, such as `v0.9.0-beta`. GitHub tests everything again, publishes both Docker images to Docker Hub and puts the installers on the Releases page. A version with a `-` is marked as a pre-release and does not become the `latest` image.
+
+The workflow needs two settings under **Settings > Secrets and variables > Actions**: the variable `DOCKERHUB_USERNAME`, and the secret `DOCKERHUB_TOKEN`, a Docker Hub access token with "Read & Write".
 
 By contributing, you agree that your contribution is under the project's [license](LICENSE).

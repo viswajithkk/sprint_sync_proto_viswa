@@ -8,8 +8,24 @@ Your data (users, devices, certificates, audit log) lives in the `data` volume, 
                                             └── /data  (volume)
 ```
 
-> Layout assumed by the `Dockerfile`: the repo root contains `secure-data-wipe/` (server) and `secure-data-wipe-agent/`.
-> If yours differs, change the `COPY` lines at the top of the `Dockerfile`.
+## Published images
+
+Each release puts two images on Docker Hub, for 64-bit Intel/AMD (`linux/amd64`). You still need this repository for `docker-compose.yml` and `deploy/Caddyfile`.
+
+| Image | What it is |
+|---|---|
+| `viswajithkk2006/secure-data-wipe` | Website and API |
+| `viswajithkk2006/secure-data-wipe-chain` | Local test blockchain |
+
+To use them instead of building, set both in `.env`, with the same version:
+
+```bash
+SDW_IMAGE=viswajithkk2006/secure-data-wipe:0.9.0-beta
+SDW_CHAIN_IMAGE=viswajithkk2006/secure-data-wipe-chain:0.9.0-beta
+```
+
+Then start with `docker compose pull && docker compose up -d --no-build` wherever this page says `docker compose up -d --build`.
+Beta versions have no `latest` tag.
 
 ## 1. Laptop (Windows / macOS / Linux with Docker Desktop or Docker Engine)
 
@@ -37,7 +53,7 @@ Docker Desktop hides client IPs behind its own gateway, so all browsers share on
 3. Install Docker and get the code:
    ```bash
    curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER && newgrp docker
-   git clone https://github.com/viswajithkk/sprint_sync_proto_viswa.git && cd sprint_sync_proto_viswa
+   git clone https://github.com/V2K07/secure-data-wipe.git secure-data-wipe && cd secure-data-wipe
    cp docker.env.example .env && nano .env
    docker compose up -d --build
    ```
@@ -48,7 +64,7 @@ Small instance (1 GB) runs out of memory while building? Build on your laptop an
 ```bash
 docker compose build                                                    # on the laptop
 docker save secure-data-wipe:local secure-data-wipe-chain:local | gzip | ssh ubuntu@<ip> 'gunzip | docker load'
-ssh ubuntu@<ip> 'cd sprint_sync_proto_viswa && docker compose up -d --no-build'
+ssh ubuntu@<ip> 'cd secure-data-wipe && docker compose up -d --no-build'
 ```
 
 ## 2b. Inside a company network (private address, with HTTPS)
@@ -117,10 +133,11 @@ Not supported: **All data drives** on Linux (Windows only; the server returns a 
 ## 5. Updating, rolling back, backups
 
 ```bash
-# new version
-# set new version tags for SDW_IMAGE and SDW_CHAIN_IMAGE in .env, then:
-git pull && docker compose up -d --build   # the data volume is kept
-# roll back: set SDW_IMAGE back to the previous tag and run `docker compose up -d` again
+# built on this computer (the data volume is kept)
+git pull && docker compose up -d --build
+# published images: set the new version for SDW_IMAGE and SDW_CHAIN_IMAGE in .env, then
+git pull && docker compose pull && docker compose up -d --no-build
+# roll back: set both back to the previous version and run the last line again without `git pull`
 ```
 
 Always use version tags (`1.0.0`, `1.0.1`), not only `latest`, so a bad release can be undone. Back up before upgrading:
@@ -134,19 +151,8 @@ docker compose start api
 
 Initial passwords are applied only when the database is first created. To start over completely: `docker compose down -v`.
 
-## 6. Publishing the image (when you are ready)
-
-```bash
-docker build -t ghcr.io/<your-github-user>/secure-data-wipe:1.0.0 .
-docker build --target chain -t ghcr.io/<your-github-user>/secure-data-wipe-chain:1.0.0 .
-echo $GITHUB_TOKEN | docker login ghcr.io -u <your-github-user> --password-stdin
-docker push ghcr.io/<your-github-user>/secure-data-wipe:1.0.0
-docker push ghcr.io/<your-github-user>/secure-data-wipe-chain:1.0.0
-```
-Others then set `SDW_IMAGE` and `SDW_CHAIN_IMAGE` to those names in `.env` and run `docker compose pull && docker compose up -d --no-build`.
-
-## 7. Known limits
+## 6. Known limits
 
 - **`http://` site addresses** send passwords and agent tokens in clear text. Use them on a closed test network only.
 - **The blockchain is a dev chain** that resets when the `hardhat` container is recreated. The API detects this and re-anchors everything, but on-chain timestamps restart. It is demo-grade tamper evidence.
-- The Windows installer (`install.ps1`) and the Windows service behaviour could not be run where this was prepared. Test it on a Windows VM first.
+- The installer of the Windows background agent (`install.ps1`) is not covered by the automatic tests. Try it on a Windows VM first.

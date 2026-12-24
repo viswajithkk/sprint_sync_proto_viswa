@@ -1,10 +1,14 @@
-# When a version tag such as v0.9.0-beta or v1.0.0 is pushed: publishes the Docker images to GitHub's registry (ghcr.io)
-# and puts the Windows and Linux installers on the Releases page. Everything is tested first. No extra secrets are needed.
+# When a version tag such as v0.9.0-beta or v1.0.0 is pushed: publishes the Docker images to Docker Hub
+# and puts the Windows and Linux installers on the Releases page. Everything is tested first.
+# "Run workflow" on the Actions page is a rehearsal: it does the same, but publishes nothing.
+# Needs, under Settings > Secrets and variables > Actions: the variable DOCKERHUB_USERNAME, and the secret DOCKERHUB_TOKEN
+# (a Docker Hub access token with "Read & Write").
 name: Release
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,8 +18,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Settings, version and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The same version everywhere, and no unfinished address in the documentation
+        run: |
+          node secure-data-wipe/scripts/check-version.js
+          if grep -nE '<docker-hub-user>|<github-repository>' README.md DOCKER.md; then echo "::error::Fill in these addresses first"; exit 1; fi
+      - name: The tag must match the version and be on main
+        if: github.event_name == 'push'
+        run: |
+          version="$(node -p 'require("./secure-data-wipe/package.json").version')"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in secure-data-wipe/package.json"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This tag is not on the main branch"; exit 1; }
+      - name: Sign in to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
   windows-installer:
     name: Windows installer
+    needs: check
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -39,6 +69,7 @@ jobs:
 
   linux-package:
     name: Linux package
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -68,6 +99,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Create the release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -84,40 +116,35 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
     env:
       COMPOSE_FILE: docker-compose.yml:docker-compose.test.yml
       COMPOSE_PROJECT_NAME: sdw-test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: The tag must match package.json and be on main
-        run: |
-          version="$(node -p 'require("./secure-data-wipe/package.json").version')"
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in secure-data-wipe/package.json"; exit 1; }
-          node secure-data-wipe/scripts/check-version.js
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::This tag is not on the main branch"; exit 1; }
       - name: Build the images and run all tests
         run: docker compose up --build --abort-on-container-exit --exit-code-from tests
       - name: Server logs
         if: failure()
         run: docker compose logs --tail 80 hardhat api proxy
-      - name: Sign in to ghcr.io
+      - name: Sign in to Docker Hub
+        if: github.event_name == 'push'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Publish the tested images
+        if: github.event_name == 'push'
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
-          version="${GITHUB_REF_NAME#v}"; owner="${GITHUB_REPOSITORY_OWNER,,}"
+          version="${GITHUB_REF_NAME#v}"
+          tags="$version"; case "$version" in *-*) ;; *) tags="$tags latest" ;; esac   # a beta never becomes "latest"
           for name in secure-data-wipe secure-data-wipe-chain; do
-            tags="$version"; case "$version" in *-*) ;; *) tags="$tags latest" ;; esac   # a beta never becomes "latest"
             for tag in $tags; do
-              docker tag "$name:test" "ghcr.io/$owner/$name:$tag"
-              docker push "ghcr.io/$owner/$name:$tag"
+              docker tag "$name:test" "$DOCKERHUB_USERNAME/$name:$tag"
+              docker push "$DOCKERHUB_USERNAME/$name:$tag"
             done
           done
       - name: Clean up

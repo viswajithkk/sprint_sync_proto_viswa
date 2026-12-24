@@ -1,4 +1,4 @@
-// Certificate schema v1 (compatible with the Windows agent's JSON certificates) + canonical hashing + validation.
+// Certificate schema v1 (compatible with the agents' JSON certificates) + canonical hashing + validation.
 const crypto = require("crypto");
 const METHODS = {
   DOD_3PASS: { algorithm: "DoD-style 3-pass overwrite", patterns: ["00", "FF", "RANDOM"], label: "DoD-style 3-pass (00, FF, random)" },
