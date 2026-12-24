@@ -237,6 +237,31 @@ class Engine(unittest.TestCase):
                 self.untouched(folder)
                 self.untouched(other)
 
+    def test_what_stays_on_a_data_drive_is_reported(self):
+        for name, (module, _) in self.wipes.items():
+            drive, reasons = TMP / ("drive-" + name), lambda r: [(Path(s["path"]).name, s["reason"].split(":")[0]) for s in r[1]]
+            for folder in ("Projects", "System Volume Information", "$RECYCLE.BIN/S-1-5-21"):
+                (drive / folder).mkdir(parents=True)
+            (drive / "$RECYCLE.BIN/S-1-5-21/desktop.ini").write_bytes(b"x")
+            drives = [{"path": str(drive), "system": False}, {"path": str(TMP), "system": True}]
+            with self.subTest(name), mock.patch.object(module, "list_drives", lambda: drives):
+                self.assertEqual(module.data_drive_targets(), ([str(drive / "Projects")], []))
+                (drive / "$RECYCLE.BIN/S-1-5-21/$R1.txt").write_bytes(b"deleted, but still there")
+                (drive / "$other").mkdir()
+                drives.append({"path": str(TMP / "locked-drive"), "system": False})      # cannot be read
+                found = module.data_drive_targets()
+                self.assertEqual(found[0], [str(drive / "Projects")])
+                self.assertEqual(sorted(reasons(found)), [("$RECYCLE.BIN", "Deleted files in the Recycle Bin were not erased"),
+                                                          ("$other", "Folder of Windows, not erased"), ("locked-drive", "This drive cannot be read")])
+
+    def test_the_agents_own_folder_is_refused(self):
+        for name, (module, _) in self.wipes.items():
+            own = module.BASE_DIR if name == "service" else module.DATA_DIR
+            (own / "certificates").mkdir(parents=True, exist_ok=True)
+            for bad in (own, own.parent, own / "certificates"):
+                with self.subTest(name + " " + bad.name), self.assertRaises(PermissionError):
+                    module.check_target(str(bad))
+
     def test_home_folders_of_all_users_are_refused(self):
         for name, (module, _) in self.wipes.items():
             homes = TMP / ("homes-" + name)

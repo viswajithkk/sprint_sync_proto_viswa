@@ -10,7 +10,7 @@ local test chain that the server itself refills, so it does not yet prove anythi
 ## How it fits together
 
 ```
- Windows agent (Python/Tkinter)            Server (one Node.js process)                Chain
+ Agent (Python, Windows + Linux)           Server (one Node.js process)                Chain
  ------------------------------            ----------------------------                -----
  wipe + read-back verify  --certificate-->  validate, hash, store (SQLite)  --anchor--> WipeRegistry
  heartbeat every 10 s     <--commands-----  web UI + REST API + audit log   <--lookup-- (Hardhat node)
@@ -73,6 +73,7 @@ The API is the only blockchain writer: no keys or tokens ever reach the browser.
   - *Off:* the wipe starts within about 10 seconds of the request (audited).
 - Requests expire after 15 minutes, one active request per computer, cancellable before they start.
 - Each wiped item produces its own certificate (source `remote`), anchored on chain. Skipped items are listed with reasons.
+  On data drives that includes drives that cannot be read, deleted files in the Recycle Bin and folders of Windows: they are not erased.
 - The Windows system drive is never wiped.
 
 ## Quick start
@@ -85,7 +86,8 @@ docker compose up -d --build
 ```
 
 Open `https://localhost/` (or your `SITE_ADDRESS`). This starts the web UI + API, the local blockchain and a Caddy HTTPS front door;
-your data lives in a Docker volume and survives updates. Step-by-step instructions for a laptop, AWS and virtual machines,
+your data lives in a Docker volume and survives updates. To use the published images instead of building them, see
+[DOCKER.md](DOCKER.md#published-images). Step-by-step instructions for a laptop, AWS and virtual machines,
 updating, backups and a test checklist are in **[DOCKER.md](DOCKER.md)**.
 
 ### Run locally (development)
@@ -107,8 +109,8 @@ On first start the contract is deployed automatically and three accounts are cre
 Needs Node.js 22.13+ on the server.
 
 ```bash
-git clone https://github.com/viswajithkk/sprint_sync_proto_viswa.git
-cd sprint_sync_proto_viswa/secure-data-wipe
+git clone https://github.com/V2K07/secure-data-wipe.git secure-data-wipe
+cd secure-data-wipe/secure-data-wipe
 DOMAIN=wipe.example.org bash deploy/setup.sh      # your domain, needed for HTTPS
 ```
 
@@ -121,8 +123,7 @@ Update a running server from Windows: edit the `KEY` and `HOST` lines at the top
 
 - **Remote, for IT teams (recommended):** Admin → Devices → **Add device**, then run the command shown for Windows or Linux. See [DOCKER.md](DOCKER.md#3-virtual-machines-as-the-computers-to-be-wiped).
   The server offers the agent files at `/agent/`. Without Docker it takes them from `secure-data-wipe-agent/` next to it, or from `secure-data-wipe/agent-dist/`.
-- **Desktop app, technician at the keyboard:** install it from the project's [Releases page](https://github.com/viswajithkk/sprint_sync_proto_viswa/releases).
-  Until the first release is published there, build the installer yourself with the scripts in `installer/`.
+- **Desktop app, technician at the keyboard:** install it from the project's [Releases page](https://github.com/V2K07/secure-data-wipe/releases).
   - Windows 10/11: run `SecureDataWipe-Agent-Setup.exe`, then open **Secure Data Wipe** from the Start menu or search. Uninstall it under Settings > Apps.
   - Ubuntu 22.04+ / Debian 12+: `sudo apt install ./secure-data-wipe.deb`, then open it from the app menu or run `secure-data-wipe`. Remove it with `sudo apt remove secure-data-wipe`.
 

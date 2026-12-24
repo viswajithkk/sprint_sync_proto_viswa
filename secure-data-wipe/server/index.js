@@ -153,8 +153,8 @@ app.delete("/api/devices/:id", A, ADMIN, (req, res) => {
   })(); res.json({ ok: true });
 });
 
-// ================= wipe (disabled unless ENABLE_WEB_WIPE=true; the Windows agent does the wiping) =================
-app.use("/api/wipe", (req, res, next) => cfg.webWipe ? next() : next(httpError(404, "Website wiping is disabled. Use the Windows agent.")));
+// ================= wipe (disabled unless ENABLE_WEB_WIPE=true; the agents do the wiping) =================
+app.use("/api/wipe", (req, res, next) => cfg.webWipe ? next() : next(httpError(404, "Website wiping is disabled. Use the app.")));
 app.get("/api/wipe/browse", A, WRITE, wrap(async (req, res) => res.json(await wiper.browse(String(req.query.path || "")))));
 app.post("/api/wipe/sandbox/seed", A, WRITE, wrap(async (req, res) => {
   const dir = await wiper.seedSample(5); audit(req.user, "Sample data created", dir); res.json({ path: dir });
@@ -253,8 +253,7 @@ let reconciling = false;
 async function reconcile() { // heal after blockchain restarts + retry pending anchors
   if (reconciling) return; reconciling = true;
   try {
-    const e = await chain.ensure();
-    if (e.redeployed) { db.prepare("UPDATE certificates SET anchor_status='pending', tx_hash=NULL, block_number=NULL").run(); console.log("[chain] re-anchoring all certificates on the new contract"); audit(null, "Chain redeployed", `Registry ${e.address}; certificates re-anchored`); }
+    await chain.ensure();   // on an empty chain this sets every certificate to pending
     for (const r of db.prepare("SELECT id FROM certificates WHERE anchor_status='pending' ORDER BY issued_at").all()) await anchorOne(r.id);
   } catch (e) { /* chain down; try again later */ } finally { reconciling = false; }
 }

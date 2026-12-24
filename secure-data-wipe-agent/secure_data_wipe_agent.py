@@ -448,25 +448,41 @@ def list_drives():
     return out
 
 
-SKIP_NAMES = {"system volume information", "recovery", "config.msi", "found.000"}
+SKIP_NAMES = {"recovery", "config.msi", "found.000"}
+
+
+def _holds_deleted_files(recycle_bin: Path) -> bool:
+    """desktop.ini belongs to Windows. A folder that cannot be read may hold anything."""
+    unreadable = []
+    names = [f for _, _, files in os.walk(recycle_bin, onerror=unreadable.append) for f in files]
+    return bool(unreadable) or any(f.lower() != "desktop.ini" for f in names)
 
 
 def data_drive_targets():
-    """Top-level folders/files on every fixed NON-system drive (never the Windows drive)."""
-    out = []
+    """Top-level folders/files on every fixed NON-system drive (never the Windows drive), and the list of what stays on them.
+    The website calls the drives wiped only if that list is empty, so nothing may be left out silently."""
+    out, skipped = [], []
     for d in list_drives():
         if d["system"]:
             continue
         root = Path(d["path"] + "\\") if os.name == "nt" else Path(d["path"])
         try:
             entries = list(root.iterdir())
-        except OSError:
+        except OSError as e:                            # for example locked by BitLocker
+            skipped.append({"path": str(root), "reason": "This drive cannot be read: %s" % (e.strerror or e)})
             continue
         for e in entries:
-            if e.name.lower() in SKIP_NAMES or e.name.startswith("$"):
+            name = e.name.lower()
+            if name == "system volume information":     # Windows keeps it on every drive
                 continue
-            out.append(str(e))
-    return out
+            if name == "$recycle.bin":
+                if _holds_deleted_files(e):
+                    skipped.append({"path": str(e), "reason": "Deleted files in the Recycle Bin were not erased"})
+            elif name in SKIP_NAMES or name.startswith("$"):
+                skipped.append({"path": str(e), "reason": "Folder of Windows, not erased"})
+            else:
+                out.append(str(e))
+    return out, skipped
 
 
 # ============================================================ server client
@@ -1918,9 +1934,9 @@ class App(tk.Tk):
         self.cmd_running = cid
         self.post(self.set_remote_busy, True)
         self.cancel.clear()
-        targets = info["paths"] if info["scope"] == "folders" else data_drive_targets()
+        targets, skipped = (info["paths"], []) if info["scope"] == "folders" else data_drive_targets()
         operator = f"{info['requestedBy']} (remote)"
-        skipped, certs, waiting, failed = [], 0, 0, None
+        certs, waiting, failed = 0, 0, None
         total = max(1, len(targets))
         self.post(self.log, f"Remote wipe running: {len(targets)} target(s)")
         last = [0.0]

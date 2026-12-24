@@ -14,7 +14,6 @@ agent_state.json
 agent_config.json
 secure-data-wipe-agent/certificates/
 **/certificates/
-*.before-*
 
 # ---------- Server runtime data ----------
 data/
@@ -33,7 +32,6 @@ yarn-error.log*
 # ---------- Hardhat (local dev chain) ----------
 cache/
 artifacts/
-contract-src-unused/
 
 # ---------- Python (agent) ----------
 __pycache__/
